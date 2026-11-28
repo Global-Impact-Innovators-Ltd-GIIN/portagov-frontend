@@ -32,6 +32,21 @@
 // job endpoint, so legs are the pattern that fits the free tier. If
 // a leg is still cut short, the browser falls back to the local
 // assistant instead of losing the question.
+//
+// user_context must be an object, never a string (Issue #23): GiinAI
+// declares user_context as dict[str, Any] and rejects a string with
+// 422, which this route answers as a generic 502. Every panel
+// question then failed with no tokens at all, so the panel fell back
+// to the old backend assistant, which returns the same canned service
+// summary for any question about a service (no steps, and two
+// different questions got the identical text). This route therefore
+// forwards an object as-is and chunks a string into an object, so a
+// string can never 422 again. GiinAI renders at most 12 keys of at
+// most 200 characters each into its system prompt, so the chunks are
+// 190 characters and the tail is kept when the text is too long: the
+// panel puts the knowledge-base answer and the citizen's own
+// applications last, and those are the parts GiinAI cannot get
+// anywhere else.
 
 import {
   GIINAI_TIMEOUT_MS,
@@ -45,8 +60,9 @@ import {
 export const maxDuration = 60;
 
 const QUESTION_MAX = 600;
-const CONTEXT_MAX = 6000;
 const RESUME_MAX = 2000;
+const USER_CONTEXT_MAX_KEYS = 12;
+const USER_CONTEXT_VALUE_MAX = 190;
 
 const SHORT_ANSWER_NOTE =
   "Answer in plain words. Keep it short: at most 3 short steps and under 80 words. Do not add anything else.\n\nQuestion: ";
@@ -61,6 +77,37 @@ function continuePrompt(resumeFrom: string, question: string): string {
     "\n\nOriginal question: " +
     question
   );
+}
+
+/** Shape the caller-supplied context into the object GiinAI accepts.
+    An object passes through (at most 12 keys); a string is chunked
+    into numbered keys, tail first, so nothing is lost to a 422. */
+function toGiinAiUserContext(
+  value: unknown,
+): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined && v !== null)
+      .slice(0, USER_CONTEXT_MAX_KEYS);
+    if (entries.length === 0) return undefined;
+    return Object.fromEntries(entries);
+  }
+  if (typeof value === "string" && value.trim()) {
+    const tail = value
+      .trim()
+      .slice(-(USER_CONTEXT_MAX_KEYS * USER_CONTEXT_VALUE_MAX));
+    const chunks: Record<string, unknown> = {};
+    for (let i = 0; i < USER_CONTEXT_MAX_KEYS; i += 1) {
+      const part = tail.slice(
+        i * USER_CONTEXT_VALUE_MAX,
+        (i + 1) * USER_CONTEXT_VALUE_MAX,
+      );
+      if (!part) break;
+      chunks[`context_${i + 1}`] = part;
+    }
+    return chunks;
+  }
+  return undefined;
 }
 
 export async function POST(req: Request): Promise<Response> {
@@ -80,10 +127,7 @@ export async function POST(req: Request): Promise<Response> {
       : undefined;
   const userRef =
     typeof b.user_ref === "string" ? b.user_ref.trim().slice(0, 200) : undefined;
-  const userContext =
-    typeof b.user_context === "string"
-      ? b.user_context.slice(0, CONTEXT_MAX)
-      : undefined;
+  const userContext = toGiinAiUserContext(b.user_context);
   const pageUrl =
     typeof b.page_url === "string" ? b.page_url.trim().slice(0, 2000) : undefined;
   const resumeFrom =
