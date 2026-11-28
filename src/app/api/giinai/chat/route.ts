@@ -1,7 +1,7 @@
 // GiinAI chat route: POST streams a chat answer, DELETE forgets a
 // conversation.
 //
-// POST body: { message, session_id?, user_ref?, user_context?, page_url? }.
+// POST body: { message, session_id?, user_ref?, user_context?, page_url?, resume_from? }.
 // The GiinAI answer streams back as server-sent events (start, token,
 // tool, sources, done, error) exactly as GiinAI sends them, so the
 // browser can show tokens as they arrive. A 429 or 503 from GiinAI
@@ -18,9 +18,20 @@
 // GiinAI answers take 30 seconds to 4 minutes, so the upstream fetch
 // allows 900 seconds, the real GiinAI timeout from the code study.
 // Vercel Hobby caps a function at 60 seconds, so maxDuration is 60
-// here; on a longer limit the 900 second upstream timeout applies. If
-// the function limit cuts a long answer short, the browser falls back
-// to the local assistant instead of losing the question.
+// here; on a longer limit the 900 second upstream timeout applies.
+//
+// The 60 second cap cuts long answers short (Issue #23): the stream
+// ends without a done event and the citizen would see half an answer.
+// The browser therefore collects the answer in legs (see giinAiChat
+// in src/portagov/remote.ts): each leg is one short request under
+// the cap, and this route turns resume_from (the partial answer so
+// far) into a continue prompt, so the next leg picks up exactly where
+// the last one stopped. First-leg messages also ask GiinAI for a
+// short answer (plain words, at most 3 short steps, under 80 words),
+// so most answers finish in one or two legs. GiinAI has no async
+// job endpoint, so legs are the pattern that fits the free tier. If
+// a leg is still cut short, the browser falls back to the local
+// assistant instead of losing the question.
 
 import {
   GIINAI_TIMEOUT_MS,
@@ -35,6 +46,22 @@ export const maxDuration = 60;
 
 const QUESTION_MAX = 600;
 const CONTEXT_MAX = 6000;
+const RESUME_MAX = 2000;
+
+const SHORT_ANSWER_NOTE =
+  "Answer in plain words. Keep it short: at most 3 short steps and under 80 words. Do not add anything else.\n\nQuestion: ";
+
+function continuePrompt(resumeFrom: string, question: string): string {
+  return (
+    "Continue the answer below exactly where it stopped, even mid-word. " +
+    "Do not repeat any of it and do not start again. Add only what is still " +
+    "missing, then stop. Keep it short and in plain words.\n\n" +
+    "Answer so far:\n" +
+    resumeFrom +
+    "\n\nOriginal question: " +
+    question
+  );
+}
 
 export async function POST(req: Request): Promise<Response> {
   if (!giinAiConfigured()) return giinAiNotConfiguredResponse();
@@ -59,13 +86,20 @@ export async function POST(req: Request): Promise<Response> {
       : undefined;
   const pageUrl =
     typeof b.page_url === "string" ? b.page_url.trim().slice(0, 2000) : undefined;
+  const resumeFrom =
+    typeof b.resume_from === "string"
+      ? b.resume_from.trim().slice(0, RESUME_MAX)
+      : "";
+  const giinAiMessage = resumeFrom
+    ? continuePrompt(resumeFrom, message)
+    : SHORT_ANSWER_NOTE + message;
 
   let upstream: Response;
   try {
     upstream = await giinAiFetch("/api/v1/chat", {
       method: "POST",
       body: JSON.stringify({
-        message,
+        message: giinAiMessage,
         session_id: sessionId,
         stream: true,
         page_url: pageUrl,

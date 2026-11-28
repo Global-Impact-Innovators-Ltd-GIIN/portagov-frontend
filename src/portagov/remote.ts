@@ -1003,30 +1003,43 @@ async function giinAiFallback(args: any): Promise<any> {
   return (remote as any).askAssistantOld(args);
 }
 
-/** Stream one GiinAI chat answer. Tokens go to onToken as they
-    arrive; the returned answer is the full text. Throws when GiinAI
-    cannot be reached or answers with an error and no tokens arrived.
-    A partial answer (tokens arrived, then the stream failed) is
-    returned, not thrown, so the citizen still sees what arrived.
-    Tool events are ignored: PortaGov has no services file, so GiinAI
+/** Vercel Hobby caps a function at 60 seconds (Issue #23), so one
+    request cannot carry a whole GiinAI answer. The browser collects
+    the answer in legs instead: each leg is one short request, and
+    resume_from carries the partial answer so the next leg continues
+    exactly where the last one stopped. Four legs is the cap: after
+    that the citizen gets the partial answer with a plain-words note
+    instead of waiting longer. */
+const GIINAI_MAX_LEGS = 4;
+const GIINAI_RESUME_MAX_CHARS = 1500;
+
+const GIINAI_INCOMPLETE_NOTE =
+  "\n\nThat is as far as the assistant got for now. If you need the rest, tap Help desk and a real person will answer.";
+
+/** One leg of a GiinAI chat answer: a single streamed request to the
+    /api/giinai/chat route. Tokens go to onToken as they arrive.
+    Returns the leg text, whether the done event arrived, and the
+    session id and sources so far. Throws when GiinAI cannot be
+    reached or answers with an error and no tokens arrived. Tool
+    events are ignored: PortaGov has no services file, so GiinAI
     never takes a tool action or returns a reference id. The sources
     event arrives before done, and both are handled in that order. */
-async function giinAiChat(
+async function runGiinAiLeg(
   args: { question: string; context: string; profileId: string | number | null },
+  resumeFrom: string | null,
   onToken?: (text: string) => void,
 ): Promise<{
-  answer: string;
-  route: string;
-  needs_ticket: boolean;
-  matched: boolean;
-  sources: GiinAiSource[];
+  text: string;
   sessionId: string | null;
+  sources: GiinAiSource[];
+  done: boolean;
 }> {
   const res = await fetch("/api/giinai/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       message: args.question,
+      ...(resumeFrom ? { resume_from: resumeFrom } : {}),
       session_id: getGiinAiSessionId(args.profileId),
       stream: true,
       // The current hash route included, so GiinAI knows which
@@ -1073,6 +1086,7 @@ async function giinAiChat(
   let sessionId: string | null = getGiinAiSessionId(args.profileId);
   let sources: GiinAiSource[] = [];
   let sawError = false;
+  let sawDone = false;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -1107,6 +1121,7 @@ async function giinAiChat(
                   url: typeof s.url === "string" ? s.url : undefined,
                 }));
             } else if (evt.type === "done") {
+              sawDone = true;
               if (typeof evt.answer === "string" && evt.answer) text = evt.answer;
               if (typeof evt.session_id === "string" && evt.session_id) {
                 const doneSessionId = evt.session_id;
@@ -1129,13 +1144,85 @@ async function giinAiChat(
     err.busy = true;
     throw err;
   }
+  return { text, sessionId, sources, done: sawDone };
+}
+
+/** Stream one GiinAI chat answer. Tokens go to onToken as they
+    arrive; the returned answer is the full text. Vercel Hobby caps
+    a function at 60 seconds, so a long answer is collected in legs:
+    when a leg ends without a done event, the next leg resumes from
+    the partial answer. Returns complete false when the answer is
+    still cut short after the leg cap, with a plain-words note on
+    the end of the partial answer. Throws when GiinAI cannot be
+    reached or answers with an error and no tokens arrived at all,
+    so the caller falls back to the local assistant. */
+async function giinAiChat(
+  args: { question: string; context: string; profileId: string | number | null },
+  onToken?: (text: string) => void,
+): Promise<{
+  answer: string;
+  route: string;
+  needs_ticket: boolean;
+  matched: boolean;
+  sources: GiinAiSource[];
+  sessionId: string | null;
+  complete: boolean;
+  legs: number;
+}> {
+  let text = "";
+  let sessionId: string | null = getGiinAiSessionId(args.profileId);
+  let sources: GiinAiSource[] = [];
+  let complete = false;
+  let legs = 0;
+  let emptyLegs = 0;
+  while (!complete && legs < GIINAI_MAX_LEGS) {
+    let leg: {
+      text: string;
+      sessionId: string | null;
+      sources: GiinAiSource[];
+      done: boolean;
+    };
+    try {
+      leg = await runGiinAiLeg(
+        args,
+        legs === 0 ? null : text.slice(-GIINAI_RESUME_MAX_CHARS),
+        onToken,
+      );
+    } catch (e) {
+      // A leg failed after some text already arrived: keep what the
+      // citizen saw instead of throwing it away. With no text at all
+      // the error stands, so the caller falls back to the local
+      // assistant.
+      if (!text) throw e;
+      break;
+    }
+    legs += 1;
+    if (!leg.text) {
+      emptyLegs += 1;
+      // A leg cut before the first token is usually the model still
+      // loading: one retry, then stop and let the caller fall back.
+      if (emptyLegs >= 2) break;
+      continue;
+    }
+    text += leg.text;
+    if (leg.sources.length > 0) sources = leg.sources;
+    if (leg.sessionId) sessionId = leg.sessionId;
+    complete = leg.done;
+  }
+  if (!text) {
+    const err = new Error(GIINAI_BUSY_MESSAGE) as Error & { busy?: boolean };
+    err.busy = true;
+    throw err;
+  }
   return {
-    answer: text,
+    answer: complete ? text : text + GIINAI_INCOMPLETE_NOTE,
     route: "None",
     needs_ticket: false,
     matched: true,
     sources,
     sessionId,
+    complete,
+    legs,
   };
 }
 
