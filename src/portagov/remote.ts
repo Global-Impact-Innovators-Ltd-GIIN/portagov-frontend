@@ -1007,10 +1007,12 @@ async function giinAiFallback(args: any): Promise<any> {
     request cannot carry a whole GiinAI answer. The browser collects
     the answer in legs instead: each leg is one short request, and
     resume_from carries the partial answer so the next leg continues
-    exactly where the last one stopped. Four legs is the cap: after
-    that the citizen gets the partial answer with a plain-words note
-    instead of waiting longer. */
-const GIINAI_MAX_LEGS = 4;
+    exactly where the last one stopped. Six legs is the cap: measured
+    on the preview, a cold model answers so slowly that every other
+    leg can be cut before the first token, so a short answer can need
+    up to six legs; after that the citizen gets the partial answer
+    with a plain-words note instead of waiting longer. */
+const GIINAI_MAX_LEGS = 6;
 const GIINAI_RESUME_MAX_CHARS = 1500;
 
 const GIINAI_INCOMPLETE_NOTE =
