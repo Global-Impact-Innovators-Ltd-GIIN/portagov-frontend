@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, bindQueryClient, type ApiResponse } from "./api";
-import { readStaffSession, STAFF_SESSION_KEY, type StaffSession as OfficerSession } from "./remote";
+import { readStaffSession, type StaffSession as OfficerSession } from "./remote";
+import { canAccessScope, sessionKeyForScope, type OfficerScope } from "./officerScope";
 import { actionFields } from "./fields";
 import { Actions } from "./actions";
 import {
@@ -103,20 +104,19 @@ const LIVE_POLL_MS = 10000;
    per-ministry portal, and the platform console all read the same
    staff sign-in, so signing in once opens the desks that role may
    use. The citizen sign-in is separate and untouched. */
-function useOfficerSession(): [
+function useOfficerSession(scope: OfficerScope): [
   OfficerSession | null,
   (s: OfficerSession | null) => void,
   () => void,
 ] {
-  const [session, setSessionState] = useState<OfficerSession | null>(() => readStaffSession());
+  const [session, setSessionState] = useState<OfficerSession | null>(() => readStaffSession(scope));
   const setSession = (s: OfficerSession | null) => {
     setSessionState(s);
-    if (s) {
-      storage.set(STAFF_SESSION_KEY, JSON.stringify(s));
+    if (s && canAccessScope(s.role, scope)) {
+      storage.set(sessionKeyForScope(scope), JSON.stringify(s));
       storage.set("portagov-officer", s.name);
     } else {
-      storage.remove(STAFF_SESSION_KEY);
-      storage.remove("portagov-officer");
+      storage.remove(sessionKeyForScope(scope));
     }
     /* Tell every other desk on this page about the change, so the
        console header and the console body never disagree about who is
@@ -128,7 +128,7 @@ function useOfficerSession(): [
     }
   };
   const signOut = () => {
-    void (api as any).staffSignOut({}).catch(() => undefined);
+    void (api as any).staffSignOut({ scope }).catch(() => undefined);
     setSession(null);
   };
   /* An admin or officer who signed in through the citizen sign-in
@@ -140,9 +140,9 @@ function useOfficerSession(): [
     if (session) return;
     let live = true;
     void (api as any)
-      .getStaffSession({})
+      .getStaffSession({ scope })
       .then((r: any) => {
-        if (live && r?.staff) setSessionState(r.staff);
+        if (live && r?.staff && canAccessScope(r.staff.role, scope)) setSessionState(r.staff);
       })
       .catch(() => undefined);
     return () => {
@@ -190,23 +190,21 @@ function staffRoleLabel(role: string): string {
    step (phone and password) unless the backend asks for a code, in
    which case the code step follows, like the staff portal. A citizen
    account is refused here, with a plain explanation. */
-function StaffSignInForm({ onSignedIn }: { onSignedIn: (s: OfficerSession) => void }) {
+function StaffSignInForm({ onSignedIn, scope }: { onSignedIn: (s: OfficerSession) => void; scope: OfficerScope }) {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [step, setStep] = useState<"password" | "code">("password");
   const [code, setCode] = useState("");
-  const [demoCode, setDemoCode] = useState("");
   const [codeChannels, setCodeChannels] = useState<string[]>(["sms"]);
   const [error, setError] = useState("");
   const signIn = useMutation({
-    mutationFn: async () => await (api as any).staffSignIn({ identifier: identifier.trim(), phone: identifier.trim(), password }),
+    mutationFn: async () => await (api as any).staffSignIn({ identifier: identifier.trim(), phone: identifier.trim(), password, scope }),
     onSuccess: (r: any) => {
       if (!r.ok && !r.need_code) {
         setError(r.error || "Sign-in failed. Check the email or phone number and password.");
         return;
       }
       if (r.need_code) {
-        setDemoCode(r.demo_code || "");
         setCodeChannels(r.code_channels || ["sms"]);
         setCode("");
         setStep("code");
@@ -217,7 +215,7 @@ function StaffSignInForm({ onSignedIn }: { onSignedIn: (s: OfficerSession) => vo
     onError: (e) => setError(e instanceof Error ? e.message : "Sign-in failed. Try again."),
   });
   const verifyCode = useMutation({
-    mutationFn: async () => await (api as any).staffVerifyCode({ identifier: identifier.trim(), phone: identifier.trim(), code: code.trim() }),
+    mutationFn: async () => await (api as any).staffVerifyCode({ identifier: identifier.trim(), phone: identifier.trim(), code: code.trim(), scope }),
     onSuccess: (r: any) => {
       if (!r.ok) {
         setError(r.error || "That code is not correct, or it has expired.");
@@ -235,12 +233,12 @@ function StaffSignInForm({ onSignedIn }: { onSignedIn: (s: OfficerSession) => vo
       <p className="mt-1 text-sm text-[var(--dim)]">
         {step === "code"
           ? codeChannels.includes("email") && codeChannels.includes("sms")
-            ? "We sent a 6 number code by SMS to your phone and by email to your email address. Enter the code from either one. In this build the code is shown here: "
+            ? "We sent a 6 number code by SMS to your phone and by email to your email address. Enter the code from either one. "
             : codeChannels.includes("email")
-              ? "We sent a 6 number code by email to your email address. In this build the code is shown here: "
-              : "We sent a 6 number code to your officer phone. In this build the code is shown here: "
+              ? "We sent a 6 number code by email to your email address. "
+              : "We sent a 6 number code to your officer phone. "
           : "Sign in with the email or phone number and password the platform gave your institution. Citizen accounts cannot open this desk."}
-        {step === "code" && demoCode ? <strong className="text-[var(--text)]">{demoCode}</strong> : null}
+        
       </p>
       {step === "code" ? (
         <div className="mt-4 space-y-3">
@@ -2332,7 +2330,7 @@ function ProfileForm({
     onSuccess: (r) =>
       onRegistered?.({
         profileId: r.profile_id,
-        demoCode: r.demo_code,
+        demoCode: "",
         needsEmail: r.needs_email,
       }),
     onError: (e) =>
@@ -3008,7 +3006,7 @@ function SignInPage({
                 We sent a 6 number code by SMS to your phone. PortaGov only
                 trusts accounts whose phone is proven with this code. In this
                 build the code is shown here so you can finish now:{" "}
-                <strong className="text-[var(--text)]">{regInfo.demoCode}</strong>
+                
               </p>
               <div>
                 <FieldLabel htmlFor="vc-phone">Phone code</FieldLabel>
@@ -3141,7 +3139,6 @@ function LoginForm({
   const [password, setPassword] = useState("");
   const [step, setStep] = useState<"credentials" | "code">("credentials");
   const [profileId, setProfileId] = useState(0);
-  const [demoCode, setDemoCode] = useState("");
   const [codeChannels, setCodeChannels] = useState<string[]>(["sms"]);
   const [newDevice, setNewDevice] = useState(false);
   const [code, setCode] = useState("");
@@ -3186,7 +3183,6 @@ function LoginForm({
         nav(after || "#/account");
       } else if (r.result === "need_code") {
         setProfileId(r.profile_id);
-        setDemoCode(r.demo_code);
         setCodeChannels(r.code_channels || ["sms"]);
         setNewDevice(r.new_device);
         setStep("code");
@@ -3260,7 +3256,7 @@ function LoginForm({
             : codeChannels.includes("email")
               ? "We sent a 6 number code by email to your email address."
               : "We sent a 6 number code by SMS to your phone."}{" "}
-          In this build the code is shown here: <strong className="text-[var(--text)]">{demoCode}</strong>
+          
         </p>
         <div>
           <FieldLabel htmlFor="li-code">Sign-in code</FieldLabel>
@@ -7310,7 +7306,7 @@ function InstitutionPage() {
   /* Sign-in gate: no application, name, reference or message renders
      before an officer signs in, exactly like the staff portal. The
      queue query is disabled until then, so nothing is even fetched. */
-  const [session, setSession, signOut] = useOfficerSession();
+  const [session, setSession, signOut] = useOfficerSession("institution");
   const [ministry, setMinistry] = useState(() =>
     session?.institution && MINISTRIES.some((m) => m.name === session.institution)
       ? session.institution
@@ -7347,7 +7343,7 @@ function InstitutionPage() {
           </p>
         ) : null}
         <div className="mt-5">
-          <StaffSignInForm onSignedIn={setSession} />
+          <StaffSignInForm onSignedIn={setSession} scope="institution" />
         </div>
       </div>
     );
@@ -7355,7 +7351,7 @@ function InstitutionPage() {
   const all = apps.data?.applications ?? [];
   const filtered = all.filter(
     (a: ApplicationT) =>
-      (ministry === "All institutions" || a.institution === ministry) &&
+      ((session.role !== "admin" && session.institution ? a.institution === session.institution : ministry === "All institutions" || a.institution === ministry)) &&
       (search.trim() === "" ||
         a.reference.toLowerCase().includes(search.trim().toLowerCase()) ||
         a.applicant_name.toLowerCase().includes(search.trim().toLowerCase())),
@@ -7400,7 +7396,7 @@ function InstitutionPage() {
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
         <div>
           <FieldLabel htmlFor="inst-filter">Institution</FieldLabel>
-          <select id="inst-filter" className={inputCls} value={ministry}
+          <select id="inst-filter" className={inputCls} value={session.role !== "admin" && session.institution ? session.institution : ministry} disabled={session.role !== "admin" && !!session.institution}
             onChange={(e) => setMinistry(e.target.value)}>
             <option>All institutions</option>
             {MINISTRIES.map((m) => (
@@ -7791,26 +7787,30 @@ function PlatformPage() {
      the institution desk signs the console in too, and signing in
      here signs the desk in. Without a session the console still
      shows, from the local demo data, and says so plainly. */
-  const [session, setSession, signOut] = useOfficerSession();
+  const [session, setSession, signOut] = useOfficerSession("platform");
   const mode = useQuery({
     queryKey: ["release-mode"],
     queryFn: () => api.getReleaseMode({}),
     refetchInterval: LIVE_POLL_MS,
+    enabled: !!session,
   });
   const report = useQuery({
     queryKey: ["report"],
     queryFn: () => api.getReport({}),
     refetchInterval: LIVE_POLL_MS,
+    enabled: !!session,
   });
   const apps = useQuery({
     queryKey: ["all-apps"],
     queryFn: () => api.listAllApplications({ limit: 100 }),
     refetchInterval: LIVE_POLL_MS,
+    enabled: !!session,
   });
   const payments = useQuery({
     queryKey: ["platform-payments"],
     queryFn: () => (api as any).listPlatformPayments({ limit: 100 }),
     refetchInterval: LIVE_POLL_MS,
+    enabled: !!session,
   });
   /* Signed in, the console is live or it says so: a failed live
      call is a plain error with a retry, never silent demo data. */
@@ -7861,6 +7861,17 @@ function PlatformPage() {
           report.data.by_status.map((r) => `${r.label} ${r.count}`).join("; "),
       ].join("\n")
     : "";
+
+  if (!session || !canAccessScope(session.role, "platform")) {
+    return (
+      <div className="mx-auto max-w-5xl px-4 py-8">
+        <p className="text-sm font-bold uppercase tracking-widest" style={{ color: "#92580a" }}>Platform portal</p>
+        <h1 className="mt-1 font-display text-3xl font-extrabold text-[var(--text)]">PortaGov Console</h1>
+        <p className="mt-2 max-w-3xl text-[var(--dim)]">Sign in with a platform administrator account. No queue, report, payment, message or control is shown before sign in.</p>
+        <div className="mt-5"><StaffSignInForm onSignedIn={setSession} scope="platform" /></div>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -7921,7 +7932,7 @@ function PlatformPage() {
             on the real platform.
           </p>
           <div className="mt-4">
-            <StaffSignInForm onSignedIn={setSession} />
+            <StaffSignInForm onSignedIn={setSession} scope="platform" />
           </div>
         </div>
       ) : (
@@ -8619,7 +8630,7 @@ export function App() {
         : "citizen";
   /* The console header reads the same staff sign-in as the console
      body, so the two never disagree about who is signed in. */
-  const [officerSession, , officerSignOut] = useOfficerSession();
+  const [officerSession, , officerSignOut] = useOfficerSession("platform");
   const consoleSection = useConsoleSection();
 
   const flag = useFlags();
@@ -14528,7 +14539,7 @@ function ConsentCodeMaker({ profile }: { profile: ProfileT }) {
   const [code, setCode] = useState("");
   const make = useMutation({
     mutationFn: async () => await api.createConsentCode({ profileId: profile.id }),
-    onSuccess: (r) => setCode(r.demo_code),
+    onSuccess: () => setCode(""),
   });
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -14539,7 +14550,7 @@ function ConsentCodeMaker({ profile }: { profile: ProfileT }) {
         If an agent, a family member, or a trusted person will apply for
         you, make a one-time consent code and read it to them. They can only
         help with this code, their name is recorded, and you are told what
-        they filed. In this build the code is shown here; on the live
+        they filed. ; on the live
         network it also arrives by SMS.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -16672,7 +16683,7 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
   /* Same sign-in gate as the combined desk: this portal shows
      released applications, names and references, so it opens only to
      a signed-in officer. */
-  const [session, setSession, signOut] = useOfficerSession();
+  const [session, setSession, signOut] = useOfficerSession("institution");
   const [tab, setTab] = useState<"inbox" | "embassy" | "appointments" | "payments" | "services" | "officers" | "announcements" | "reports">("inbox");
   const apps = useQuery({
     queryKey: ["institution-apps"],
@@ -16746,7 +16757,7 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
             </p>
           ) : null}
           <div className="mt-5">
-            <StaffSignInForm onSignedIn={setSession} />
+            <StaffSignInForm onSignedIn={setSession} scope="institution" />
           </div>
         </div>
       ) : (
@@ -18487,7 +18498,6 @@ function StaffPortalPage() {
   const [step, setStep] = useState<"password" | "code">("password");
   const [staffId, setStaffId] = useState(0);
   const [staffCode, setStaffCode] = useState("");
-  const [demoCode, setDemoCode] = useState("");
   const signIn = useMutation({
     mutationFn: async () => await api.findStaff({ name: name.trim(), phone: phone.trim(), password: staffPassword }),
     onSuccess: (r) => {
@@ -18500,7 +18510,6 @@ function StaffPortalPage() {
         return;
       }
       setStaffId(r.staff_id);
-      setDemoCode(r.demo_code);
       setStaffCode("");
       setStep("code");
     },
@@ -18561,7 +18570,7 @@ function StaffPortalPage() {
               <p className="text-sm text-[var(--dim)]">
                 We sent a 6 number code to your staff phone. In this build
                 the code is shown here:{" "}
-                <strong className="text-[var(--text)]">{demoCode}</strong>
+                
               </p>
               <div>
                 <FieldLabel htmlFor="staff-code">Staff sign-in code</FieldLabel>
