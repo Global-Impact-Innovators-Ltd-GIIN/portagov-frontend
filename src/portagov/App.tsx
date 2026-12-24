@@ -34,6 +34,7 @@ SERVICE_CENTRE_HOURS,
 } from "./services";
 import QRCode from "qrcode";
 import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
+import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning, sanitizeDraft, type ImageQuality } from "./citizenQuality";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
@@ -645,7 +646,7 @@ function countLabel(n: number, singular: string): string {
     check could not run, so no warning is shown on a guess. A low score
     is a warning, never proof on its own, and the person can still
     submit if they choose to. */
-function measureSharpness(file: File): Promise<number | null> {
+function measureImageQuality(file: File): Promise<ImageQuality> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -659,7 +660,7 @@ function measureSharpness(file: File): Promise<number | null> {
         const ctx2d = canvas.getContext("2d");
         if (!ctx2d) {
           URL.revokeObjectURL(url);
-          resolve(null);
+          resolve({ sharpness: null, glareRatio: null, edgeTouchRatio: null, darkRatio: null });
           return;
         }
         ctx2d.drawImage(img, 0, 0, w, h);
@@ -683,16 +684,21 @@ function measureSharpness(file: File): Promise<number | null> {
             count += 1;
           }
         }
+        const glare = grey.filter((g) => g > 252).length / Math.max(1, grey.length);
+        const dark = grey.filter((g) => g < 90).length / Math.max(1, grey.length);
+        let edgeTotal = 0; let edgeDark = 0;
+        for (let x = 0; x < w; x += 1) { for (const y of [0, h - 1]) { edgeTotal += 1; if ((grey[y * w + x] ?? 255) < 90) edgeDark += 1; } }
+        for (let y = 0; y < h; y += 1) { for (const x of [0, w - 1]) { edgeTotal += 1; if ((grey[y * w + x] ?? 255) < 90) edgeDark += 1; } }
         URL.revokeObjectURL(url);
-        resolve(count > 0 ? sum / count : null);
+        resolve({ sharpness: count > 0 ? sum / count : null, glareRatio: glare, edgeTouchRatio: edgeTotal ? edgeDark / edgeTotal : null, darkRatio: dark });
       } catch {
         URL.revokeObjectURL(url);
-        resolve(null);
+        resolve({ sharpness: null, glareRatio: null, edgeTouchRatio: null, darkRatio: null });
       }
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      resolve(null);
+      resolve({ sharpness: null, glareRatio: null, edgeTouchRatio: null, darkRatio: null });
     };
     img.src = url;
   });
@@ -743,6 +749,12 @@ function checkStagedDoc(
     warnings.push(
       `This image is only ${staged.dims.w} by ${staged.dims.h} pixels, which is small and may be hard for an officer to read. Use a clearer copy if you have one.`,
     );
+  }
+  if (isImage && staged.quality) {
+    const glare = glareWarning(docType, staged.quality);
+    if (glare) warnings.push(glare);
+    const cut = cutEdgeWarning(staged.quality);
+    if (cut) warnings.push(cut);
   }
   if (staged.sharpness !== null && staged.sharpness < 15) {
     warnings.push(
@@ -3582,6 +3594,24 @@ function ProfilePhotoSection({
 
 /* ---------- account page ---------- */
 
+function ProfileChangeHistory({ profile }: { profile: ProfileT }) {
+  const history = useQuery({
+    queryKey: ["profile-history", profile.id],
+    queryFn: () => api.listProfileActivity({ profileId: profile.id }),
+  });
+  const rows = history.data?.entries ?? [];
+  return (
+    <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-xl font-bold text-[var(--text)]">Profile change history</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">Every saved change to your profile is recorded on your account. This list shows when a change was saved. It does not show your private details.</p>
+      {history.isPending ? <p className="mt-3 text-sm text-[var(--dim)]">Loading your change history...</p>
+      : history.isError ? <p className="mt-3 text-sm text-[var(--dim)]">Change history could not load just now. Your profile itself is unchanged.</p>
+      : rows.length === 0 ? <p className="mt-3 text-sm text-[var(--dim)]">No profile changes recorded yet.</p>
+      : <ul className="mt-3 space-y-2">{rows.map((r, i) => <li key={`${r.created_at}-${i}`} className="text-sm text-[var(--text)]">Profile updated on {fmtDateTime(r.created_at)}</li>)}</ul>}
+    </div>
+  );
+}
+
 function AccountPage({
   profile,
   onProfileChange,
@@ -3676,6 +3706,7 @@ function AccountPage({
         )}
       </div>
 
+      <ProfileChangeHistory profile={profile} />
       <div className="mt-6">
         <div className="space-y-5">
           <SignedInHome profile={profile} />
@@ -3743,26 +3774,16 @@ function readApplicationDraft(key: string, serviceIdFromKey: string): Applicatio
   try {
     const raw = storage.get(key);
     if (!raw) return null;
-    const d = JSON.parse(raw) as Partial<ApplicationDraft>;
-    return {
-      serviceId:
-        typeof d.serviceId === "string" && d.serviceId ? d.serviceId : serviceIdFromKey,
-      fieldValues: d.fieldValues ?? {},
-      notes: d.notes ?? "",
-      channel: d.channel ?? "Self service",
-      priority: d.priority ?? "Standard",
-      checkedReqs: d.checkedReqs ?? [],
-      pickedDocs: d.pickedDocs ?? [],
-      diasporaCountry: d.diasporaCountry ?? "",
-      agentName: d.agentName ?? "",
-      onBehalf: d.onBehalf ?? "",
-      pickup: d.pickup ?? "Monrovia",
-      lane: d.lane ?? "Parent or self",
-      embassy: d.embassy ?? "",
-      businessId: d.businessId ?? 0,
-      paymentPlan: d.paymentPlan ?? false,
-      savedAt: d.savedAt ?? "",
-    };
+    const parsed: unknown = JSON.parse(raw);
+    const base =
+      typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>) }
+        : {};
+    if (typeof base.serviceId !== "string" || !base.serviceId) {
+      base.serviceId = serviceIdFromKey;
+    }
+    if (base.fieldValues === undefined) base.fieldValues = {};
+    return sanitizeDraft(base);
   } catch {
     return null;
   }
@@ -4119,8 +4140,9 @@ function ApplyPage({
           <span className="mt-1 block font-semibold text-[var(--text)]">
             Draft saved on this device. If your connection cuts or your
             battery dies, come back on this same device and your work is
-            still here, listed under Drafts in My applications. Finishing
-            the same draft on another device comes with the shared backend.
+            still here, listed under Drafts in My applications. To finish
+            on another device, copy your private draft code below and
+            paste it on that device under My account.
           </span>
         ) : null}
       </div>
@@ -4161,6 +4183,11 @@ function ApplyPage({
           you go.
         </p>
       </div>
+      <details className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <summary className="cursor-pointer text-sm font-bold text-[var(--text)]">Finish this draft on another device</summary>
+        <p className="mt-2 text-sm text-[var(--dim)]">Copy this private code and paste it on your other device in My account, under Start where you left off. The code holds the answers you typed, so keep it private and never share it with anyone.</p>
+        <textarea readOnly aria-label="Private draft code" className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2 text-xs text-[var(--text)]" rows={3} value={encodeDraftTransfer(draftPayload())} onFocus={(e) => e.currentTarget.select()} />
+      </details>
       <div className="mt-2">
         <button
           type="button"
@@ -5543,6 +5570,7 @@ type StagedDoc = {
   dims: { w: number; h: number } | null;
   /** Laplacian variance from measureSharpness, null when not measured yet. */
   sharpness: number | null;
+  quality: ImageQuality | null;
   docNumber: string;
   issuedOn: string;
   expiresOn: string;
@@ -6418,6 +6446,7 @@ function WalletPage({ profile }: { profile: ProfileT }) {
             : null,
         dims: null,
         sharpness: null,
+        quality: null,
         docNumber: "",
         issuedOn: "",
         expiresOn: "",
@@ -6442,11 +6471,11 @@ function WalletPage({ profile }: { profile: ProfileT }) {
           };
         });
         URL.revokeObjectURL(url);
-        void measureSharpness(f).then((score) => {
+        void measureImageQuality(f).then((quality) => {
           setStaged((prev) => {
             const cur = prev[docType];
             if (!cur || cur.file !== f) return prev;
-            return { ...prev, [docType]: { ...cur, sharpness: score } };
+            return { ...prev, [docType]: { ...cur, sharpness: quality.sharpness, quality } };
           });
         });
       };
@@ -11248,7 +11277,7 @@ function TrustBadge({ institution }: { institution: string }) {
   if (!mine) return null;
   return (
     <div className="mt-4 inline-flex flex-wrap items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm">
-      <span className="font-display font-extrabold" style={{ color: "#0a2a5e" }}>
+      <span className="font-display font-extrabold text-[var(--text)]">
         Trust score {mine.score}/100
       </span>
       <span className="text-[var(--dim)]">
@@ -14819,7 +14848,7 @@ function ServiceJourney({ service }: { service: Service }) {
       </h2>
       <div className="mt-3 grid gap-4 md:grid-cols-3">
         <div>
-          <p className="font-display font-bold" style={{ color: "#0a2a5e" }}>You, the citizen</p>
+          <p className="font-display font-bold text-[var(--text)]">You, the citizen</p>
           <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-[var(--dim)]">
             <li>Sign in and start this service. Your saved profile fills the form.</li>
             <li>Finish the checklist: every requirement green, documents attached from your wallet.</li>
@@ -14828,7 +14857,7 @@ function ServiceJourney({ service }: { service: Service }) {
           </ol>
         </div>
         <div>
-          <p className="font-display font-bold" style={{ color: "#0a2a5e" }}>PortaGov</p>
+          <p className="font-display font-bold text-[var(--text)]">PortaGov</p>
           <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-[var(--dim)]">
             <li>Receives your application first and checks your documents.</li>
             <li>Confirms your payment against the billing number and sends you the confirmation and receipt.</li>
@@ -14837,7 +14866,7 @@ function ServiceJourney({ service }: { service: Service }) {
           </ol>
         </div>
         <div>
-          <p className="font-display font-bold" style={{ color: "#0a2a5e" }}>{m.name}</p>
+          <p className="font-display font-bold text-[var(--text)]">{m.name}</p>
           <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-[var(--dim)]">
             <li>Receives your released application and confirms receipt.</li>
             <li>Processes it and updates the status under your tracking number.</li>
@@ -15452,6 +15481,13 @@ function OfficerWorkList({ institution }: { institution: string }) {
 
 function ResumeDrafts({ profile }: { profile: ProfileT }) {
   const [drafts, setDrafts] = useState<{ serviceId: string; name: string }[]>([]);
+  const [code, setCode] = useState("");
+  const [importMsg, setImportMsg] = useState("");
+  const [pendingReplace, setPendingReplace] = useState<{
+    serviceId: string;
+    name: string;
+    draftJson: string;
+  } | null>(null);
   useEffect(() => {
     const found: { serviceId: string; name: string }[] = [];
     for (const key of storage.keys()) {
@@ -15463,7 +15499,26 @@ function ResumeDrafts({ profile }: { profile: ProfileT }) {
     }
     setDrafts(found);
   }, [profile.id]);
-  if (drafts.length === 0) return null;
+  const saveImportedDraft = (serviceId: string, name: string, draftJson: string) => {
+    storage.set(draftKeyFor(serviceId, profile.id), draftJson);
+    setCode("");
+    setPendingReplace(null);
+    setImportMsg(`Draft for ${name} saved on this device. Pick your documents again on this device, then tap Continue below to finish it.`);
+    setDrafts((prev) => prev.some((x) => x.serviceId === serviceId) ? prev : [...prev, { serviceId, name }]);
+  };
+  const importDraft = () => {
+    const d = decodeDraftTransfer(code);
+    const svc = d ? serviceById(d.serviceId) : undefined;
+    if (!d || !svc) { setPendingReplace(null); setImportMsg("That code could not be read. Copy the whole code from your other device and try again."); return; }
+    const draftJson = JSON.stringify({ ...d, serviceId: svc.id });
+    const existing = storage.get(draftKeyFor(svc.id, profile.id));
+    if (existing) {
+      setPendingReplace({ serviceId: svc.id, name: svc.name, draftJson });
+      setImportMsg("");
+      return;
+    }
+    saveImportedDraft(svc.id, svc.name, draftJson);
+  };
   return (
     <div className="rounded-xl border-2 bg-[var(--surface)] p-5" style={{ borderColor: "#d9a821" }}>
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
@@ -15474,6 +15529,29 @@ function ResumeDrafts({ profile }: { profile: ProfileT }) {
         applications are saved on this device, exactly where you stopped.
         Tap one to continue.
       </p>
+      <div className="mt-3">
+        <label htmlFor="draft-code" className="text-sm font-bold text-[var(--text)]">Paste a private draft code from another device</label>
+        <textarea id="draft-code" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2 text-xs text-[var(--text)]" rows={3} value={code} onChange={(e) => setCode(e.target.value)} />
+        <button type="button" onClick={importDraft} className="mt-2 rounded-lg px-4 py-2 text-sm font-bold text-[#0a2a5e]" style={{ backgroundColor: "#d9a821" }}>Save draft on this device</button>
+        {pendingReplace ? (
+          <div role="alert" className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-3">
+            <p className="text-sm font-semibold text-[var(--text)]">
+              You already have an unfinished {pendingReplace.name} draft on this
+              device. Saving this code will replace it, and the draft already
+              here will be lost.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" onClick={() => saveImportedDraft(pendingReplace.serviceId, pendingReplace.name, pendingReplace.draftJson)} className="rounded-lg px-4 py-2 text-sm font-bold text-[#0a2a5e]" style={{ backgroundColor: "#d9a821" }}>
+                Replace the draft on this device
+              </button>
+              <button type="button" onClick={() => { setPendingReplace(null); setImportMsg("Your draft on this device was kept. Nothing was replaced."); }} className="rounded-lg border border-[var(--border)] px-4 py-2 text-sm font-bold text-[var(--text)]">
+                Keep my draft on this device
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {importMsg ? <p role="status" className="mt-2 text-sm font-semibold text-[var(--text)]">{importMsg}</p> : null}
+      </div>
       <div className="mt-3 flex flex-wrap gap-2">
         {drafts.map((d) => (
           <a key={d.serviceId} href={`#/apply/${d.serviceId}`}

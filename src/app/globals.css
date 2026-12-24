@@ -50,6 +50,10 @@
 
 body {
   font-family: var(--font-body, "Public Sans", system-ui, sans-serif);
+  /* Headings and plain text follow the theme. Without this, dark mode
+     kept the browser default dark text on dark surfaces. */
+  color: var(--text);
+  background-color: var(--bg);
 }
 
 /* No sideways scroll on a phone, ever: one wide element must never push

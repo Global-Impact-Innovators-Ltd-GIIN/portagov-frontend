@@ -4028,6 +4028,13 @@ export const Actions = {
     },
   }),
 
+  listProfileActivity: defineAction({
+    description: "Profile change history for the signed in citizen, from the account audit record. Times only, no private details.",
+    request: z.object({ profileId: z.number().int().positive() }),
+    response: z.object({ entries: z.array(z.object({ action: z.string(), created_at: z.string() })) }),
+    async handler() { return { entries: [] }; },
+  }),
+
   listSignInEvents: defineAction({
     description:
       "Sign-in history for an account: when each sign-in happened, from which device, and whether the device was new.",

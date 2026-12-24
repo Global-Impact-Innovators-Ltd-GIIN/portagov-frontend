@@ -49,6 +49,7 @@
 
 import { Actions } from "./actions";
 import { canAccessScope, officerFailClosed, sessionKeyForScope, stripDemoCode, tokenKeyForScope, type OfficerScope } from "./officerScope";
+import { parseProfileActivity } from "./citizenQuality";
 
 const DIRECT_API =
   (process.env.NEXT_PUBLIC_API_URL || "https://eliberia-backend.onrender.com").replace(/\/$/, "");
@@ -1195,6 +1196,15 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       }
       throw e;
     }
+  },
+
+  async listProfileActivity(_args: any) {
+    const rows = await apiCall("/api/auth/activity");
+    const entries = parseProfileActivity(rows);
+    if (entries === null) {
+      throw new Error("Profile change history could not load just now.");
+    }
+    return { entries };
   },
 
   async updateProfilePhoto(args: any) {
