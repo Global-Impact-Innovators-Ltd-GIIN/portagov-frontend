@@ -37,6 +37,7 @@ import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
 import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning, sanitizeDraft, type ImageQuality } from "./citizenQuality";
 import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText, plainCopy, validateFamilyMember, type PhotoCheck } from "./citizenStudio";
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
+import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
@@ -1242,6 +1243,64 @@ function StatusTimeline({ status }: { status: string }) {
             {step}
             {i === idx ? " (current)" : ""}
           </p>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/* Item 13 tracking centre journey: the same six citizen stages on
+   every application, Received, Checking, Released, Institution
+   working, Ready to collect, Collected. Only the stage and its
+   plain meaning show here. Private officer notes never appear on
+   a tracking screen; the fixed public message below the journey
+   is the only status wording. */
+function TrackingJourney({ status }: { status: string }) {
+  const idx = trackingStageIndex(status);
+  if (idx === null) {
+    return (
+      <div className="rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]" role="alert">
+        {needsCitizenAction(status)
+          ? "This application is waiting for one more thing from you."
+          : "This application has a status PortaGov is still confirming."}{" "}
+        {publicStatusMessage(status)}
+      </div>
+    );
+  }
+  return (
+    <ol className="space-y-0" aria-label="Application journey">
+      {TRACKING_STAGES.map((stage, i) => (
+        <li key={stage.label} className="flex gap-3">
+          <div className="flex flex-col items-center">
+            <span
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+              style={
+                i < idx
+                  ? { backgroundColor: "#0a2a5e", color: "#fff" }
+                  : i === idx
+                    ? { backgroundColor: "#d9a821", color: "#0a2a5e" }
+                    : {
+                        backgroundColor: "var(--surface-alt)",
+                        color: "var(--dim)",
+                        border: "1px solid var(--border)",
+                      }
+              }
+            >
+              {i < idx ? "\u2713" : i + 1}
+            </span>
+            {i < TRACKING_STAGES.length - 1 ? (
+              <span className="w-px flex-1 bg-[var(--border)]" style={{ minHeight: 14 }} />
+            ) : null}
+          </div>
+          <div className="min-w-0 pb-3">
+            <p className={i === idx ? "text-sm font-bold text-[var(--text)]" : "text-sm text-[var(--dim)]"}>
+              {stage.label}
+              {i === idx ? " (you are here)" : ""}
+            </p>
+            {i === idx ? (
+              <p className="text-sm text-[var(--dim)]">{stage.meaning}</p>
+            ) : null}
+          </div>
         </li>
       ))}
     </ol>
@@ -7220,10 +7279,11 @@ function TrackPage({ profile }: { profile: ProfileT | null }) {
   if (!profile) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-8">
-        <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">Track an application</h1>
+        <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">Tracking centre</h1>
         <p className="mt-1 text-[var(--dim)]">
           Tracking is for PortaGov members only. Your application status is
           private, so PortaGov never shows it to someone who is not signed in.
+          Private officer notes are never shown on a tracking screen.
         </p>
         <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <p className="font-display text-lg font-bold text-[var(--text)]">
@@ -7245,11 +7305,13 @@ function TrackPage({ profile }: { profile: ProfileT | null }) {
   }
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
-      <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">Track an application</h1>
+      <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">Tracking centre</h1>
       <p className="mt-1 text-[var(--dim)]">
-        You are signed in as {profile.full_name}. Enter the reference number
+        You are signed in as {profile.full_name}. Enter the tracking number
         from your confirmation and the phone number on the application. Only
-        your own applications can be tracked here.
+        your own applications can be tracked here, through the same six
+        stages every time: Received, Checking, Released, Institution
+        working, Ready to collect, Collected.
       </p>
       <form
         className="mt-5 space-y-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5"
@@ -7315,13 +7377,16 @@ function TrackPage({ profile }: { profile: ProfileT | null }) {
             />
           </div>
           <div className="mt-4">
-            <StatusTimeline status={app.status} />
+            <TrackingJourney status={app.status} />
           </div>
-          {app.status_note ? (
-            <p className="mt-2 rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
-              <strong>Latest note:</strong> {app.status_note}
-            </p>
-          ) : null}
+          <p className="mt-2 rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+            <strong>What this means:</strong> {publicStatusMessage(app.status)}
+          </p>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            This page shows your stage and what it means, in plain words.
+            Private officer notes stay inside PortaGov and the institution,
+            and are never shown here.
+          </p>
           <div className="mt-4">
             <PrimaryButton onClick={() => nav(`#/application/${app.id}`)}>
               Open the full application
@@ -9685,8 +9750,8 @@ function MessagesFeed({
       {deduped.slice(0, 20).map((m: MessageT) => (
         <li key={m.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
           <p className="flex flex-wrap gap-2 text-xs font-bold uppercase tracking-wide text-[var(--dim)]">
+            <span>From {messageSender(m.kind).label}</span>
             <span>{m.kind}</span>
-            <span>SMS and WhatsApp</span>
             <span>{fmtDateTime(m.created_at)}</span>
           </p>
           <p className="mt-1 text-[var(--text)]">{m.body}</p>
@@ -10029,27 +10094,58 @@ function ApplicationExtras({
             Complaint or appeal
           </h2>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            Not happy, or you want a decision looked at again? Your complaint
-            or appeal goes to PortaGov itself, not only to the institution.
-            PortaGov reviews it and answers you here.
+            Not happy, or you want a decision looked at again? File it here,
+            inside this application, on the same tracking number{" "}
+            {app.reference}. It goes to PortaGov itself, not only to the
+            institution. PortaGov answers within five working days. If the
+            answer date passes with no reply, the case stands escalated with
+            PortaGov until you get an answer.
           </p>
           {cases.length > 0 ? (
             <ul className="mt-3 space-y-2">
-              {cases.map((c) => (
-                <li key={c.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
-                  <strong>{c.kind}</strong> on tracking number {c.application_ref}, filed {fmtDateTime(c.created_at)}. Status: {c.status}. {c.reason}
-                  {c.reply ? (
-                    <span className="block mt-1">
-                      <strong>PortaGov replied:</strong> {c.reply}
+              {cases.map((c) => {
+                const esc = complaintEscalation(
+                  c.created_at,
+                  c.status,
+                  new Date().toISOString().slice(0, 10),
+                );
+                return (
+                  <li key={c.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+                    <strong>{c.kind}</strong> on tracking number{" "}
+                    {c.application_ref || app.reference}, filed{" "}
+                    {fmtDateTime(c.created_at)}. Status: {c.status}.{" "}
+                    {c.reason}
+                    {esc.deadline ? (
+                      <span className="mt-1 block">
+                        <strong>Answer date:</strong> {fmtDate(esc.deadline)}.
+                        PortaGov answers within five working days of filing.
+                      </span>
+                    ) : null}
+                    <span
+                      className="mt-1 block font-semibold"
+                      style={
+                        esc.level === "overdue"
+                          ? { color: "var(--warn)" }
+                          : undefined
+                      }
+                    >
+                      {esc.label}
                     </span>
-                  ) : null}
-                </li>
-              ))}
+                    {c.reply ? (
+                      <span className="block mt-1">
+                        <strong>PortaGov replied:</strong> {c.reply}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
           {caseDone ? (
             <p className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
-              Sent to PortaGov. Watch this page for the answer.
+              Sent to PortaGov on tracking number {app.reference}. PortaGov
+              answers within five working days. Watch this page and your
+              secure inbox for the answer.
             </p>
           ) : (
             <form
@@ -14617,7 +14713,15 @@ function InboxPanel({ profile }: { profile: ProfileT }) {
     queryFn: () => api.listApplications({ profileId: profile.id }),
     refetchInterval: LIVE_POLL_MS,
   });
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<InboxFilter>("All");
   const all = msgs.data?.messages ?? [];
+  const refFor = (id: number) =>
+    (apps.data?.applications ?? []).find((a: ApplicationT) => a.id === id);
+  /* Item 14 secure inbox: PortaGov and institution messages in one
+     place, every message on the same tracking number as its
+     application. The sender is named on each message, and one
+     search covers the tracking number, the sender and the words. */
   const byApp = new Map<number, MessageT[]>();
   const general: MessageT[] = [];
   const seen = new Set<string>();
@@ -14625,6 +14729,10 @@ function InboxPanel({ profile }: { profile: ProfileT }) {
     const key = `${m.application_id}|${m.kind}|${m.body}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const reference = m.application_id
+      ? (refFor(m.application_id)?.reference ?? "")
+      : "";
+    if (!inboxMessageMatches(m, reference, query, filter)) continue;
     if (m.application_id) {
       const arr = byApp.get(m.application_id) ?? [];
       arr.push(m);
@@ -14633,9 +14741,48 @@ function InboxPanel({ profile }: { profile: ProfileT }) {
       general.push(m);
     }
   }
-  const refFor = (id: number) =>
-    (apps.data?.applications ?? []).find((a: ApplicationT) => a.id === id);
-  const threadBlock = (title: string, list: MessageT[], appId?: number) => (
+  const shown =
+    [...byApp.values()].reduce((sum, list) => sum + list.length, 0) +
+    general.length;
+  const messageCard = (m: MessageT, reference: string) => {
+    const sender = messageSender(m.kind);
+    return (
+      <li key={m.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
+        <p className="flex flex-wrap items-center gap-2">
+          <span
+            className="rounded-full px-2 py-0.5 text-xs font-bold"
+            style={
+              sender.who === "PortaGov"
+                ? { backgroundColor: "#0a2a5e", color: "#fff" }
+                : sender.who === "Institution"
+                  ? { backgroundColor: "#d9a821", color: "#0a2a5e" }
+                  : {
+                      border: "1px solid var(--border)",
+                      color: "var(--text)",
+                    }
+            }
+          >
+            {sender.label}
+          </span>
+          {reference ? (
+            <span className="text-xs font-bold text-[var(--dim)]">
+              Tracking number {reference}
+            </span>
+          ) : null}
+          <span className="text-xs text-[var(--dim)]">
+            {fmtDateTime(m.created_at)}
+          </span>
+        </p>
+        <p className="mt-1 text-[var(--text)]">{m.body}</p>
+      </li>
+    );
+  };
+  const threadBlock = (
+    title: string,
+    list: MessageT[],
+    reference: string,
+    appId?: number,
+  ) => (
     <div key={title} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-display font-bold text-[var(--text)]">{title}</p>
@@ -14646,23 +14793,55 @@ function InboxPanel({ profile }: { profile: ProfileT }) {
         ) : null}
       </div>
       <ul className="mt-2 space-y-2">
-        {list.slice(0, 8).map((m) => (
-          <li key={m.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
-            <p className="text-xs font-bold uppercase tracking-wide text-[var(--dim)]">
-              SMS, WhatsApp{m.body ? "" : ""} and email thread, {m.kind},{" "}
-              {fmtDateTime(m.created_at)}
-            </p>
-            <p className="mt-0.5 text-[var(--text)]">{m.body}</p>
-          </li>
-        ))}
+        {list.slice(0, 8).map((m) => messageCard(m, reference))}
       </ul>
+      {list.length > 8 ? (
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          {list.length - 8} older messages are on the full application.
+        </p>
+      ) : null}
     </div>
   );
   return (
     <div>
-      <SectionTitle sub="Every message PortaGov and your institutions sent you, SMS, WhatsApp and email together, one thread per application. Nothing is scattered.">
-        My inbox
+      <SectionTitle sub="PortaGov and your institutions write to you in this one secure inbox. Every message carries the same tracking number as its application, and the sender is named on each message.">
+        Secure inbox
       </SectionTitle>
+      <div className="mb-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <FieldLabel htmlFor="inbox-search">
+          Search by tracking number, sender or words
+        </FieldLabel>
+        <input
+          id="inbox-search"
+          className={inputCls}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="For example PG-2026-00001"
+        />
+        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Show messages from">
+          {(["All", "PortaGov", "Institution", "You"] as const).map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={filter === f}
+              onClick={() => setFilter(f)}
+              className="rounded-full px-4 py-2 text-sm font-bold"
+              style={
+                filter === f
+                  ? { backgroundColor: "#0a2a5e", color: "#fff" }
+                  : { border: "1px solid var(--border)", color: "var(--text)" }
+              }
+            >
+              {f === "All" ? "All messages" : f}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]" aria-live="polite">
+          {msgs.isPending
+            ? "Loading your messages..."
+            : `${shown} ${shown === 1 ? "message" : "messages"} shown.`}
+        </p>
+      </div>
       <div className="space-y-3">
         {[...byApp.entries()].map(([appId, list]) => {
           const app = refFor(appId);
@@ -14671,16 +14850,18 @@ function InboxPanel({ profile }: { profile: ProfileT }) {
               ? `${app.service_name}, ${app.reference}`
               : `Application ${appId}`,
             list,
+            app?.reference ?? "",
             appId,
           );
         })}
         {general.length > 0
-          ? threadBlock("General PortaGov messages", general)
+          ? threadBlock("General PortaGov messages", general, "")
           : null}
-        {byApp.size === 0 && general.length === 0 ? (
+        {!msgs.isPending && byApp.size === 0 && general.length === 0 ? (
           <p className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm text-[var(--dim)]">
-            No messages yet. When anything moves on your account or
-            applications, the message lands here and on your phone.
+            {query || filter !== "All"
+              ? "No messages match that search. Clear the search or choose All messages."
+              : "No messages yet. When anything moves on your account or applications, the message lands here and on your phone."}
           </p>
         ) : null}
       </div>
