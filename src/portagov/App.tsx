@@ -33,6 +33,7 @@ type Service,
 SERVICE_CENTRE_HOURS,
 } from "./services";
 import QRCode from "qrcode";
+import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
@@ -1299,6 +1300,14 @@ function SignedInHome({ profile }: { profile: ProfileT }) {
     queryKey: ["documents", profile.id],
     queryFn: () => api.listDocuments({ profileId: profile.id }),
   });
+  const msgs = useQuery({
+    queryKey: ["messages", profile.id],
+    queryFn: () => api.listMessages({ profileId: profile.id }),
+  });
+  const pays = useQuery({
+    queryKey: ["payments", profile.id],
+    queryFn: () => api.listPayments({ limit: 100 }),
+  });
   const applications = apps.data?.applications ?? [];
   const appointments = appts.data?.appointments ?? [];
   const documents = (docs.data?.documents ?? []).filter(
@@ -1387,6 +1396,12 @@ function SignedInHome({ profile }: { profile: ProfileT }) {
     };
   }
 
+  const homeMessages = [...(msgs.data?.messages ?? [])]
+    .sort((a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, 2);
+  const homePayments = [...(pays.data?.payments ?? [])]
+    .sort((a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, 2);
   const loading = apps.isPending || appts.isPending || docs.isPending;
   return (
     <section aria-label="My PortaGov home" className="mx-auto max-w-6xl px-4 pt-6">
@@ -1510,6 +1525,61 @@ function SignedInHome({ profile }: { profile: ProfileT }) {
               <p className="mt-3 text-sm font-semibold">
                 <a href="#/wallet" className="underline" style={{ color: "var(--accent)" }}>
                   Open my document wallet ({documents.length} saved)
+                </a>
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+              <h3 className="font-display text-lg font-bold text-[var(--text)]">My messages</h3>
+              {msgs.isPending ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">Loading your messages...</p>
+              ) : msgs.isError ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">Messages could not load just now. Open an application to read its thread.</p>
+              ) : homeMessages.length === 0 ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">No messages yet. PortaGov and the institution write to you here, on the same tracking number as your application.</p>
+              ) : (
+                <ul className="mt-2 space-y-3">
+                  {homeMessages.map((m: any) => (
+                    <li key={m.id} className="text-sm text-[var(--text)]">
+                      <strong>{m.kind}</strong>
+                      <span className="block text-[var(--dim)]">{fmtDateTime(m.created_at)}</span>
+                      <span className="mt-1 block text-[var(--dim)]">{String(m.body).length > 140 ? `${String(m.body).slice(0, 140)}...` : m.body}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-3 text-sm font-semibold">
+                <a href="#/applications" className="underline" style={{ color: "var(--accent)" }}>
+                  Read messages in my applications
+                </a>
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+              <h3 className="font-display text-lg font-bold text-[var(--text)]">My receipts</h3>
+              {pays.isPending ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">Loading your receipts...</p>
+              ) : pays.isError ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">Receipts could not load just now. Your payment records are on the Payments page.</p>
+              ) : homePayments.length === 0 ? (
+                <p className="mt-2 text-sm text-[var(--dim)]">No payments yet. When you pay a billing number, the receipt is kept here and on the Payments page.</p>
+              ) : (
+                <ul className="mt-2 space-y-3">
+                  {homePayments.map((pay: any) => (
+                    <li key={pay.id} className="text-sm text-[var(--text)]">
+                      <strong>${pay.amount} USD</strong> <Chip tone="gold">{pay.status}</Chip>
+                      <span className="block text-[var(--dim)]">
+                        {pay.service_name || "PortaGov payment"}{pay.billing_number ? `, billing number ${pay.billing_number}` : ""}, {fmtDate(pay.created_at)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-3 text-sm font-semibold">
+                <a href="#/payments" className="underline" style={{ color: "var(--accent)" }}>
+                  See all my payments and receipts
                 </a>
               </p>
             </div>
@@ -2000,16 +2070,24 @@ function ServicePage({
             <dt className="font-bold text-[var(--dim)]">Collection point</dt>
             <dd className="font-semibold text-[var(--text)]">{serviceDetails(s.id).collectionPoint}</dd>
           </div>
+          <div>
+            <dt className="font-bold text-[var(--dim)]">How long it stays valid</dt>
+            <dd className="font-semibold text-[var(--text)]">
+              The expiry date is printed on the issued document. Save that
+              date in your document wallet and PortaGov warns you before it
+              runs out, with the renewal path.
+            </dd>
+          </div>
         </dl>
         <div className="mt-3">
           <RealTiming serviceId={s.id} />
         </div>
+        <ServiceJourney service={s} />
         <details className="mt-3">
           <summary className="cursor-pointer text-sm font-bold text-[var(--text)]">
-            What happens next, step by step, and the fee history
+            Fee history and currency converter
           </summary>
           <div className="mt-3 space-y-4">
-            <ServiceJourney service={s} />
             <PriceHistory service={s} />
             <CurrencyConverter feeUsd={serviceDetails(s.id).feeUsd} />
           </div>
@@ -10015,21 +10093,30 @@ function ExpiryReminders({ profile }: { profile: ProfileT }) {
 
 function FinderSection() {
   const [q, setQ] = useState("");
-  const query = q.trim().toLowerCase();
-  const results = query
-    ? SERVICES.filter((s) => {
-        const m = ministryById(s.ministryId);
-        return (
-          s.name.toLowerCase().includes(query) ||
-          s.blurb.toLowerCase().includes(query) ||
-          m.name.toLowerCase().includes(query)
-        );
-      })
+  const [ministryId, setMinistryId] = useState("");
+  const [feeBand, setFeeBand] = useState("");
+  const [visitType, setVisitType] = useState("");
+  const filters = { query: q, ministryId, feeBand, visitType };
+  const active = finderActive(filters);
+  const results = active
+    ? filterServices(
+        SERVICES,
+        filters,
+        (id) => ministryById(id).name,
+        (id) => serviceDetails(id).feeUsd,
+        (id) => serviceDetails(id).collectionPoint,
+      )
     : [];
+  const clear = () => {
+    setQ("");
+    setMinistryId("");
+    setFeeBand("");
+    setVisitType("");
+  };
   return (
     <section className="mx-auto max-w-6xl px-4 pb-2">
       <div className="rounded-xl border-2 bg-[var(--surface)] p-5" style={{ borderColor: "#d9a821" }}>
-        <SectionTitle sub="No sign-in needed to look. Search any service and see the cost, the documents, the time it takes, and where you collect. Sign-in is only asked when you start.">
+        <SectionTitle sub="No sign-in needed to look. Search by need, or narrow by ministry, fee and visit type, and see the cost, the documents, the time it takes, and where you collect. Sign-in is only asked when you start.">
           Find a service
         </SectionTitle>
         <div>
@@ -10042,34 +10129,76 @@ function FinderSection() {
             placeholder="Try passport, police, birth, business, tax"
           />
         </div>
-        {query ? (
-          results.length > 0 ? (
-            <div className="mt-4 space-y-3">
-              {results.map((s) => {
-                const d = serviceDetails(s.id);
-                const m = ministryById(s.ministryId);
-                return (
-                  <a key={s.id} href={`#/service/${s.id}`} className="block rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <p className="font-display font-bold text-[var(--text)]">{s.name}</p>
-                      <Chip tone="gold">{d.feeUsd === 0 ? "Free" : `$${d.feeUsd}`}</Chip>
-                    </div>
-                    <p className="mt-1 text-sm text-[var(--dim)]">{m.name}</p>
-                    <div className="mt-2 grid gap-1 text-sm text-[var(--dim)]">
-                      <p><strong className="text-[var(--text)]">Documents:</strong> {s.requirements.join("; ")}</p>
-                      <p><strong className="text-[var(--text)]">Time:</strong> {d.processingTime}</p>
-                      <p><strong className="text-[var(--text)]">Collect at:</strong> {d.collectionPoint}</p>
-                    </div>
-                  </a>
-                );
-              })}
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <div>
+            <FieldLabel htmlFor="finder-ministry">Ministry or agency</FieldLabel>
+            <select id="finder-ministry" className={inputCls} value={ministryId} onChange={(e) => setMinistryId(e.target.value)}>
+              <option value="">Every ministry and agency</option>
+              {MINISTRIES.map((m) => (
+                <option key={m.id} value={m.id}>{m.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <FieldLabel htmlFor="finder-fee">Fee</FieldLabel>
+            <select id="finder-fee" className={inputCls} value={feeBand} onChange={(e) => setFeeBand(e.target.value)}>
+              {FEE_BANDS.map((b) => (
+                <option key={b.value} value={b.value}>{b.label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <FieldLabel htmlFor="finder-visit">Visit type</FieldLabel>
+            <select id="finder-visit" className={inputCls} value={visitType} onChange={(e) => setVisitType(e.target.value)}>
+              <option value="">Any visit type</option>
+              <option value="Fully online">Fully online</option>
+              <option value="Collection only">Collection only</option>
+              <option value="Biometrics appointment">Biometrics appointment</option>
+            </select>
+          </div>
+        </div>
+        {active ? (
+          <>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+              <p aria-live="polite" className="text-sm font-semibold text-[var(--text)]">
+                {countLabel(results.length, "service")} found
+              </p>
+              <button type="button" onClick={clear} className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm font-semibold text-[var(--accent)]">
+                Clear search and filters
+              </button>
             </div>
-          ) : (
-            <p className="mt-3 text-sm text-[var(--dim)]">
-              No service matches that word yet. Try passport, police, birth,
-              business, tax, licence, or land.
-            </p>
-          )
+            {results.length > 0 ? (
+              <div className="mt-3 space-y-3">
+                {results.map((s) => {
+                  const d = serviceDetails(s.id);
+                  const m = ministryById(s.ministryId);
+                  return (
+                    <a key={s.id} href={`#/service/${s.id}`} className="block rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <p className="font-display font-bold text-[var(--text)]">{s.name}</p>
+                        <span className="flex flex-wrap gap-2">
+                          <Chip tone="gold">{d.feeUsd === 0 ? "Free" : `$${d.feeUsd} USD, about L$${feeInLrd(d.feeUsd).toLocaleString()} LRD`}</Chip>
+                          <Chip>{s.visitType}</Chip>
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm text-[var(--dim)]">{m.name}</p>
+                      <div className="mt-2 grid gap-1 text-sm text-[var(--dim)]">
+                        <p><strong className="text-[var(--text)]">Documents:</strong> {s.requirements.join("; ")}</p>
+                        <p><strong className="text-[var(--text)]">Time:</strong> {d.processingTime}</p>
+                        <p><strong className="text-[var(--text)]">Collect at:</strong> {d.collectionPoint}</p>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                No service matches that search and those filters yet. Clear
+                one filter, or try passport, police, birth, business, tax,
+                licence, or land.
+              </p>
+            )}
+          </>
         ) : null}
       </div>
     </section>
