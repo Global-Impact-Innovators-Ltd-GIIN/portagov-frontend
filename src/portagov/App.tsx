@@ -37,6 +37,7 @@ import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
 import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning, sanitizeDraft, type ImageQuality } from "./citizenQuality";
 import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText, plainCopy, validateFamilyMember, type PhotoCheck } from "./citizenStudio";
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
+import { USSD_MENU, assistantApprovedAnswer, smsPreview, ussdReply, type UssdChoice } from "./citizenChannels";
 import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
@@ -9264,6 +9265,13 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] pb-20 md:pb-0">
+      <button
+        type="button"
+        onClick={() => document.getElementById("main-content")?.focus()}
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-[#d9a821] focus:px-4 focus:py-2 focus:font-bold focus:text-[#0a2a5e]"
+      >
+        Skip to main content
+      </button>
       <SafeAreaTopScrim backgroundColor="var(--surface)" />
       <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--surface)] pt-safe">
         <div className="mx-auto flex min-w-0 max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-4">
@@ -9582,13 +9590,6 @@ export function App() {
         </div>
       ) : null}
 
-      <button
-        type="button"
-        onClick={() => document.getElementById("main-content")?.focus()}
-        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-[#d9a821] focus:px-4 focus:py-2 focus:font-bold focus:text-[#0a2a5e]"
-      >
-        Skip to main content
-      </button>
       <main id="main-content" tabIndex={-1}>
         {route.name !== "home" ? (
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 pt-3">
@@ -13987,6 +13988,7 @@ function UssdPanel({ profile }: { profile: ProfileT | null }) {
   const [reference, setReference] = useState("");
   const [phone, setPhone] = useState(profile?.phone ?? "");
   const [hint, setHint] = useState("");
+  const [choice, setChoice] = useState<UssdChoice>(1);
   const track = useMutation({
     mutationFn: async () =>
       await api.trackApplication({
@@ -13995,27 +13997,56 @@ function UssdPanel({ profile }: { profile: ProfileT | null }) {
         phone: phone.trim(),
       }),
   });
+  const appointments = useQuery({
+    queryKey: ["appointments", profile?.id ?? 0],
+    queryFn: () => api.listAppointments({ profileId: profile?.id ?? 0 }),
+    enabled: !!profile,
+  });
   const app = track.data?.application ?? null;
+  const today = new Date().toISOString().slice(0, 10);
+  const appts = appointments.data?.appointments ?? [];
   return (
     <div className="rounded-xl border-2 border-[var(--border)] bg-[var(--surface)] p-5">
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
-        Basic phones: the USSD menu
+        Basic phones: USSD and SMS channel
       </h2>
       <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
         On a basic phone with no internet, the PortaGov USSD menu lets
-        members check their own application status and billing number. The
-        menu asks for your tracking number and the phone number on your
-        application, exactly like this working preview. The short code is
-        being activated with MTN and Orange for Liberia; until it is live,
-        this preview and any smartphone show the same live answers.
+        members track an application, confirm payment, hear their next
+        appointment, and get a pickup alert. The menu asks for your
+        tracking number and the phone number on your application, exactly
+        like this working preview. The short code and the SMS sender are
+        being activated with MTN and Orange for Liberia; until they are
+        live, nothing here is claimed as dialled or sent, and this preview
+        shows the same live answers and the exact SMS wording that will
+        be queued for you.
         {profile
           ? ""
           : " You are not signed in, so this preview cannot show any status: sign in or create an account first, just like on the Track page."}
       </p>
       <div className="mx-auto mt-4 max-w-xs rounded-2xl border-4 border-[var(--text)] bg-[var(--surface-alt)] p-4 font-mono text-sm">
         <p className="font-bold text-[var(--text)]">PortaGov USSD</p>
-        <p className="mt-1 text-[var(--dim)]">1. Check application status</p>
-        <p className="text-[var(--dim)]">2. See my billing number</p>
+        <div className="mt-2 space-y-1" role="group" aria-label="USSD menu choices">
+          {USSD_MENU.map((line, i) => {
+            const value = (i + 1) as UssdChoice;
+            return (
+              <button
+                key={line}
+                type="button"
+                aria-pressed={choice === value}
+                onClick={() => setChoice(value)}
+                className="block w-full rounded px-2 py-1 text-left font-sans text-sm font-semibold"
+                style={
+                  choice === value
+                    ? { backgroundColor: "#0a2a5e", color: "#ffffff" }
+                    : { color: "var(--dim)" }
+                }
+              >
+                {line}
+              </button>
+            );
+          })}
+        </div>
         <div className="mt-3 space-y-2">
           <input aria-label="USSD tracking number" {...FIELDS.trackApplication.reference} className={`${inputCls} font-sans`}
             value={reference} onChange={(e) => setReference(e.target.value)}
@@ -14047,22 +14078,29 @@ function UssdPanel({ profile }: { profile: ProfileT | null }) {
           ) : null}
         </div>
         {track.isSuccess ? (
-          app ? (
-            <div className="mt-3 rounded bg-[var(--surface)] p-3 font-sans text-sm text-[var(--text)]">
-              <p><strong>{app.service_name}</strong></p>
-              <p>Status: {app.status}, {applicationStatusPlain(app.status).short}. {applicationStatusPlain(app.status).meaning}</p>
-              <p>
-                Billing number: {app.billing_number} ({app.billing_status}
-                {app.total_due > 0 ? `, $${app.total_due}` : ""})
-              </p>
-            </div>
-          ) : (
-            <p role="alert" className="mt-3 rounded bg-[var(--gold-soft)] p-3 font-sans text-sm font-semibold text-[var(--warn)]">
-              No application matches that tracking number and phone together.
-            </p>
-          )
+          <div className="mt-3 rounded bg-[var(--surface)] p-3 font-sans text-sm text-[var(--text)]" aria-live="polite">
+            {ussdReply(choice, app, appts, today).map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </div>
         ) : null}
       </div>
+      {track.isSuccess && app ? (
+        <div className="mt-4 space-y-2">
+          <p className="text-sm font-bold text-[var(--text)]">
+            SMS alerts for this application, exact wording, queued until the SMS sender is live
+          </p>
+          {(["status", "payment", "appointment", "pickup"] as const).map((kind) => {
+            const sms = smsPreview(kind, app, appts, today);
+            return (
+              <div key={kind} className="rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+                <p className="font-bold capitalize">{kind} SMS, {sms.segments} {sms.segments === 1 ? "message" : "messages"}</p>
+                <p className="mt-1">{sms.text}</p>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -18637,46 +18675,7 @@ function pageHelpFor(route: Route): { title: string; lines: string[] } {
 
 /* ---------- PortaGov AI assistant (floating, on citizen pages) ---------- */
 
-type ChatMsg = { from: "ai" | "citizen" | "system"; text: string };
-
-type KbArticle = { id: number; topic: string; question: string; answer: string; added_by: string };
-
-function assistantContext(question: string, profile: ProfileT | null, apps: ApplicationT[], kb: KbArticle[] = []): string {
-  const qWords = question.toLowerCase().split(/\W+/).filter((w) => w.length > 3);
-  const kbHits = kb
-    .filter((a) => qWords.some((w) => a.question.toLowerCase().includes(w) || a.topic.toLowerCase().includes(w)))
-    .slice(0, 3);
-  const q = question.toLowerCase();
-  const hits = SERVICES.filter(
-    (s) =>
-      s.name.toLowerCase().split(/\W+/).some((w) => w.length > 3 && q.includes(w)) ||
-      ministryById(s.ministryId).name.toLowerCase().split(/\W+/).some((w) => w.length > 3 && q.includes(w)),
-  ).slice(0, 4);
-  const serviceText = hits
-    .map((s) => {
-      const d = serviceDetails(s.id);
-      return `Service: ${s.name} at ${ministryById(s.ministryId).name}. Fee $${d.feeUsd}. Time: ${d.processingTime}. Collection: ${d.collectionPoint}. Needs: ${s.requirements.join("; ")}. Visit: ${s.visitNote}`;
-    })
-    .join("\n");
-  const myApps = profile
-    ? apps
-        .slice(0, 5)
-        .map(
-          (a) =>
-            `Application ${a.reference}: ${a.service_name} at ${a.institution}, status ${a.status}, billing ${a.billing_number} is ${a.billing_status}, amount paid $${a.amount_paid} of $${a.total_due}.`,
-        )
-        .join("\n")
-    : "The citizen is not signed in, so no personal application data is available. For personal status questions, they must sign in or use Track with their reference and phone.";
-  return [
-    "How PortaGov works: the citizen applies to PortaGov first with a checklist that must be all green. PortaGov checks documents. The citizen pays the billing number with MTN MoMo or Orange Money. Only when the billing number is confirmed paid does PortaGov release the application to the institution. After release the institution messages the citizen directly about the way forward and pickup. PortaGov tracks the amount paid and the tracking number at every step. PortaGov will never ask for payment to a personal number, only to the official billing number on the application. Documents live in the citizen's wallet and are reused, never asked twice. National ID is never a blocker: birth certificate, passport, voter card, or photo plus witness also work. Liberians abroad apply from any country and can choose delivery to the Liberian embassy in their country for a $15 fee. Fast-track costs an extra $10, emergency $25, shown before paying, no hidden fees.",
-    serviceText ? `Services that may match the question:\n${serviceText}` : "No specific service matched the question.",
-    `The citizen's own applications:\n${myApps}`,
-    "Responsible teams: Help desk (accounts, sign-in, general help, tickets), Payments desk (billing numbers, MoMo and Orange Money, refunds, reconciliation), Release team (applications held by PortaGov, release questions), or the named institution (a service it renders, its documents, its processing, pickup).",
-    kbHits.length > 0
-      ? `Approved answers from the PortaGov knowledge base, written by staff. Prefer these when they fit:\n${kbHits.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join("\n")}`
-      : "The knowledge base has no entry matching this question.",
-  ].join("\n\n");
-}
+type ChatMsg = { from: "ai" | "citizen" | "system"; text: string; source?: string };
 
 function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: Route }) {
   const help = pageHelpFor(route);
@@ -18703,50 +18702,31 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
     queryFn: () => api.listKbArticles({ limit: 50 }),
     enabled: open,
   });
-  const ask = useMutation({
-    mutationFn: async (question: string) =>
-      await api.askAssistant({
-        question,
-        context: [
-          `The citizen is on this page: ${help.title}. ${help.lines.join(" ")}`,
-          assistantContext(question, profile, apps.data?.applications ?? [], kb.data?.articles ?? []),
-        ].join("\n\n"),
+  const factsReady = !kb.isLoading && (!profile || !apps.isLoading);
+  const answerFromApprovedFacts = (question: string) =>
+    assistantApprovedAnswer(question, {
+      services: SERVICES.map((service) => {
+        const d = serviceDetails(service.id);
+        return {
+          id: service.id,
+          name: service.name,
+          ministry: ministryById(service.ministryId).name,
+          feeUsd: d.feeUsd,
+          processingTime: d.processingTime,
+          collectionPoint: d.collectionPoint,
+          requirements: service.requirements,
+          visitNote: service.visitNote,
+        };
       }),
-    onSuccess: (r, question) => {
-      setMessages((prev) => [...prev, { from: "ai", text: r.answer }]);
-      if (r.needs_ticket) {
-        const route = r.route && r.route !== "None" ? r.route : "Help desk";
-        setPendingRoute(route);
-        setPendingQuestion(question);
-        if (profile) {
-          // Signed in: capture the question at once as a ticket. Closing
-          // the panel must never lose it.
-          createTicket.mutate({ question, route });
-        }
-      }
-    },
-    onError: (_e, question) => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          from: "ai",
-          text: "I could not reach my knowledge just now. I can still pass your question to the Help desk as a ticket, so a real person answers you.",
-        },
-      ]);
-      setPendingRoute("Help desk");
-      setPendingQuestion(question);
-      if (profile) {
-        // The answer path itself failed. Capture the question at once, so
-        // it is not lost if the panel is closed.
-        createTicket.mutate({ question, route: "Help desk" });
-      }
-    },
-  });
+      kb: kb.data?.articles ?? [],
+      ownApplications: profile ? apps.data?.applications ?? [] : [],
+      signedIn: !!profile,
+    });
   // The application this question is about, when the citizen names its
   // tracking number. No match means no link: guessing the first
   // application would attach the ticket to the wrong application.
   const relatedAppFor = (question: string) => {
-    const myApps = apps.data?.applications ?? [];
+    const myApps = profile ? apps.data?.applications ?? [] : [];
     return myApps.find((a) =>
       question.toUpperCase().includes(a.reference.toUpperCase()),
     );
@@ -18794,38 +18774,41 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
       }
     },
   });
-  const simplify = useMutation({
-    mutationFn: async (text: string) =>
-      await api.simplifyText({ text: text.slice(0, 3900) }),
-    onSuccess: (r) => {
-      setMessages((prev) => [
-        ...prev,
-        { from: "ai", text: `In Liberian English: ${r.simple}` },
-      ]);
-    },
-    onError: () => {
+  const send = (text: string) => {
+    const question = text.trim();
+    if (!question) return;
+    if (!factsReady) {
       setMessages((prev) => [
         ...prev,
         {
           from: "ai",
-          text: "I could not write that in Liberian English just now. Please tap the button again.",
+          text: "One moment, I am loading the approved service facts so I answer only from them. Please ask again in a few seconds.",
+          source: "Approved facts loading",
         },
       ]);
-    },
-  });
-  const send = (text: string) => {
-    const question = text.trim();
-    if (!question) return;
+      return;
+    }
     setMessages((prev) => [...prev, { from: "citizen", text: question }]);
     setInput("");
     setTicketMsg("");
-    ask.mutate(question);
+    const result = answerFromApprovedFacts(question);
+    setMessages((prev) => [
+      ...prev,
+      { from: "ai", text: result.text, source: result.source },
+    ]);
+    if (result.kind === "unknown") {
+      setPendingRoute(result.route);
+      setPendingQuestion(question);
+      if (profile) {
+        createTicket.mutate({ question, route: result.route });
+      }
+    }
   };
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight });
-  }, [messages, ask.isPending, pendingRoute, ticketMsg]);
+  }, [messages, pendingRoute, ticketMsg]);
   // Retry any question saved on this device when both the backend and the
   // local store failed earlier.
   useEffect(() => {
@@ -18863,7 +18846,7 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
                 ))}
               </ul>
               <p className="mt-2 text-xs text-[var(--dim)]">
-                Ask below in plain words. If the assistant cannot answer, it passes your question to a real person.
+                Answers come from approved service facts and the approved knowledge base only, with the source shown. If no approved fact matches, the assistant will not guess: your question becomes a ticket for a real person.
               </p>
             </div>
             {messages.map((m, i) => (
@@ -18877,10 +18860,15 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
                 style={m.from === "citizen" ? { backgroundColor: "#0a2a5e" } : undefined}
               >
                 {m.text}
+                {m.source ? (
+                  <span className="mt-1 block text-xs font-bold opacity-75">
+                    Source: {m.source}
+                  </span>
+                ) : null}
               </div>
             ))}
-            {ask.isPending ? (
-              <p className="text-sm text-[var(--dim)]">Thinking...</p>
+            {!factsReady ? (
+              <p className="text-sm text-[var(--dim)]">Loading approved service facts...</p>
             ) : null}
             {pendingRoute && !profile ? (
               <div className="rounded-xl bg-[var(--gold-soft)] p-3 text-sm">
@@ -18920,26 +18908,6 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
               </p>
             ) : null}
           </div>
-          {messages.some((m) => m.from === "citizen") ? (
-            <div className="px-3 pb-2">
-              <button
-                type="button"
-                disabled={simplify.isPending}
-                onClick={() => {
-                  const last = [...messages]
-                    .reverse()
-                    .find((m) => m.from === "ai" && !m.text.startsWith("In Liberian English:"));
-                  if (last && last.text.length >= 10) simplify.mutate(last.text);
-                }}
-                className="rounded-full border-2 px-3 py-1.5 text-xs font-bold text-[var(--text)]"
-                style={{ borderColor: "#0a2a5e" }}
-              >
-                {simplify.isPending
-                  ? "Writing it in Liberian English..."
-                  : "Tell me in Liberian English"}
-              </button>
-            </div>
-          ) : null}
           <div className="px-3 pb-2">
             <p className="pb-1 text-xs font-bold text-[var(--dim)]">
               Ready questions, tap one, or type your own below
@@ -18949,7 +18917,8 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
                 "How do I apply?",
                 "What does a birth certificate cost?",
                 "What documents do I need for a police clearance?",
-                "What does a passport cost?",
+                "What does a new passport cost?",
+                "What documents do I need for a new passport?",
                 "How do I track my application?",
                 "Where do I collect my document?",
                 "How does payment work?",
@@ -18977,7 +18946,7 @@ function AssistantPanel({ profile, route }: { profile: ProfileT | null; route: R
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about a service, fee, document, status..."
             />
-            <PrimaryButton type="submit" disabled={ask.isPending}>
+            <PrimaryButton type="submit" disabled={!factsReady}>
               Ask
             </PrimaryButton>
           </form>
