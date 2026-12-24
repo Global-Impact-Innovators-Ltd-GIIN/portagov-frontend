@@ -37,6 +37,7 @@ import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
 import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning, sanitizeDraft, type ImageQuality } from "./citizenQuality";
 import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText, plainCopy, validateFamilyMember, type PhotoCheck } from "./citizenStudio";
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
+import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
@@ -3922,6 +3923,20 @@ function ApplyPage({
   const [error, setError] = useState("");
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [draftSaved, setDraftSaved] = useState(false);
+  const [online, setOnline] = useState(
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
+  const [queued, setQueued] = useState(false);
+  useEffect(() => {
+    const goOnline = () => setOnline(true);
+    const goOffline = () => setOnline(false);
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
+    return () => {
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
+    };
+  }, []);
   const [step, setStep] = useState(1);
 
   const docs = useQuery({
@@ -4022,6 +4037,35 @@ function ApplyPage({
   const submit = useMutation({
     mutationFn: async () => {
       if (!service || !details) throw new Error("Service not found.");
+      /* Item 18 offline draft mode: never fire a submit into a dead
+         connection, and never send the exact same application twice
+         after a reconnect. The draft stays saved on this device. */
+      const isOnline =
+        typeof navigator === "undefined" ? true : navigator.onLine;
+      if (!isOnline) {
+        saveDraftNow();
+        setQueued(true);
+        throw new Error(offlineSubmitMessage(false));
+      }
+      let salt = storage.get("portagov-digest-salt");
+      if (!salt) {
+        salt = [...crypto.getRandomValues(new Uint8Array(16))]
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+        storage.set("portagov-digest-salt", salt);
+      }
+      const digest = await submitDigest(
+        { serviceId: service.id, fieldValues, pickedDocs, notes },
+        salt,
+      );
+      const duplicate = duplicateSubmitMessage(
+        digest,
+        pruneDigests(
+          parseDigests(storage.get(`portagov-submitted-${profile.id}`)),
+          new Date().toISOString().slice(0, 10),
+        ),
+      );
+      if (duplicate) throw new Error(duplicate);
       /* Never submit a date field that is not a real date: normalise
          typed digits (03141995 becomes 1995-03-14) and refuse anything
          that still is not a date, with the field's own label. */
@@ -4078,6 +4122,29 @@ function ApplyPage({
     },
     onSuccess: (r) => {
       try {
+        if (service) {
+          const salt = storage.get("portagov-digest-salt") ?? "";
+          void submitDigest(
+            { serviceId: service.id, fieldValues, pickedDocs, notes },
+            salt,
+          ).then((digest) => {
+            const today = new Date().toISOString().slice(0, 10);
+            const kept = pruneDigests(
+              [
+                { d: digest, at: new Date().toISOString() },
+                ...parseDigests(
+                  storage.get(`portagov-submitted-${profile.id}`),
+                ).filter((x) => x.d !== digest),
+              ],
+              today,
+            );
+            storage.set(
+              `portagov-submitted-${profile.id}`,
+              JSON.stringify(kept),
+            );
+          });
+        }
+        setQueued(false);
         storage.remove(draftKey);
       } catch {
         // Nothing to clean if storage is blocked.
@@ -4197,6 +4264,9 @@ function ApplyPage({
         your saved profile.{" "}
         <a href="#/account" className="font-semibold underline">Change them in My account</a>{" "}
         if anything is wrong.
+        <span role="status" aria-live="polite" className="mt-1 block font-semibold text-[var(--text)]">
+          {offlineDraftMessage(online, queued)}
+        </span>
         {draftSaved ? (
           <span className="mt-1 block font-semibold text-[var(--text)]">
             Draft saved on this device. If your connection cuts or your
@@ -6803,6 +6873,7 @@ function WalletPage({ profile }: { profile: ProfileT }) {
           <ReceiptDownloads payments={myWalletPayments} />
         ) : null}
         <ExpiryReminders profile={profile} />
+        <CertificateVault applications={walletApps.data?.applications ?? []} />
         <ExpiryWalletList profile={profile} />
         <PhotoFixTool profile={profile} />
         <LostDocumentsPanel profile={profile} />
@@ -8954,11 +9025,13 @@ export function App() {
           ? "dark"
           : "light") as "light" | "dark",
         low: storage.get("portagov-low-data") === "1",
+        motion: storage.get("portagov-reduce-motion") === "1",
       };
     } catch {
       return {
         large: false,
         hc: false,
+        motion: false,
         theme: (systemDark ? "dark" : "light") as "light" | "dark",
         low: false,
       };
@@ -9012,12 +9085,14 @@ export function App() {
     const root = document.documentElement;
     root.dataset.large = prefs.large ? "true" : "false";
     root.dataset.hc = prefs.hc ? "true" : "false";
+    root.dataset.motion = prefs.motion ? "reduce" : "full";
     root.dataset.theme = prefs.theme;
     try {
       storage.set("portagov-large-text", prefs.large ? "1" : "0");
       storage.set("portagov-high-contrast", prefs.hc ? "1" : "0");
       storage.set("portagov-theme-mode", prefs.theme);
       storage.set("portagov-low-data", prefs.low ? "1" : "0");
+      storage.set("portagov-reduce-motion", prefs.motion ? "1" : "0");
     } catch {
       /* storage unavailable */
     }
@@ -9322,6 +9397,7 @@ export function App() {
                       ["Large text", prefs.large, () => setPrefs((p) => ({ ...p, large: !p.large }))],
                       ["High contrast", prefs.hc, () => setPrefs((p) => ({ ...p, hc: !p.hc }))],
                       ["Low data", prefs.low, () => setPrefs((p) => ({ ...p, low: !p.low }))],
+                      [ACCESS_OPTIONS[3].label, prefs.motion, () => setPrefs((p) => ({ ...p, motion: !p.motion }))],
                     ] as const
                   ).map(([label, on, toggle]) => (
                     <button
@@ -9340,6 +9416,12 @@ export function App() {
                       <span aria-hidden>{on ? "On" : "Off"}</span>
                     </button>
                   ))}
+                  <a href="#/help" onClick={() => setAccessOpen(false)} className="block rounded-lg px-3 py-2 text-sm font-bold text-[var(--text)]">
+                    Voice help and listen
+                  </a>
+                  <p className="px-3 py-2 text-xs text-[var(--dim)]">
+                    Screen reader: use the skip link at the top of the page. Liberian English: use the gold button on citizen pages. Low data stops heavy pictures and video.
+                  </p>
                 </div>
               ) : null}
             </div>
@@ -9500,7 +9582,14 @@ export function App() {
         </div>
       ) : null}
 
-      <main>
+      <button
+        type="button"
+        onClick={() => document.getElementById("main-content")?.focus()}
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[60] focus:rounded-lg focus:bg-[#d9a821] focus:px-4 focus:py-2 focus:font-bold focus:text-[#0a2a5e]"
+      >
+        Skip to main content
+      </button>
+      <main id="main-content" tabIndex={-1}>
         {route.name !== "home" ? (
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 pt-3">
             <BackArrow />
@@ -10721,7 +10810,18 @@ function CertificatePage({ applicationId }: { applicationId: number }) {
     queryFn: () => api.getCertificate({ applicationId }),
   });
   const [qr, setQr] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [shareMsg, setShareMsg] = useState("");
   const c = cert.data?.certificate;
+  const liveCheck = useMutation({
+    mutationFn: async () =>
+      await api.verifyCertificate({ certNumber: c?.cert_number ?? "" }),
+  });
+  const certInfo = certificateState(
+    c ?? null,
+    liveCheck.data ? liveCheck.data.valid : null,
+    new Date().toISOString().slice(0, 10),
+  );
   useEffect(() => {
     if (!c) return;
     let live = true;
@@ -10781,6 +10881,41 @@ function CertificatePage({ applicationId }: { applicationId: number }) {
             <a href="#/verify" className="font-semibold underline">Verify page</a>,
             to check this certificate is real.
           </p>
+        </div>
+        <div role="status" className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] p-4 text-left">
+          <p className="font-display font-bold text-[var(--text)]">{certInfo.label}</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">{certInfo.meaning}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" disabled={liveCheck.isPending} onClick={() => liveCheck.mutate()} className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-60" style={{ backgroundColor: "#0a2a5e" }}>
+              {liveCheck.isPending ? "Checking..." : "Check this certificate now"}
+            </button>
+            <button type="button" onClick={() => {
+              const blob = new Blob([certificateDownloadText(c)], { type: "text/plain" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = certificateDownloadName(c);
+              a.click();
+              URL.revokeObjectURL(url);
+            }} className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-bold text-[var(--text)]">
+              Download certificate
+            </button>
+          </div>
+          <label className="mt-4 flex items-start gap-2 text-sm font-semibold text-[var(--text)]">
+            <input type="checkbox" checked={consent} onChange={(e) => { setConsent(e.target.checked); setShareMsg(""); }} className="mt-1" />
+            I agree to share this certificate. PortaGov shares nothing until I tick this box.
+          </label>
+          <button type="button" disabled={!consent} onClick={async () => {
+            const text = certificateShareText(c, consent);
+            if (!text) return;
+            try {
+              if (navigator.share) { await navigator.share({ title: "PortaGov certificate", text }); setShareMsg("Shared with your consent."); }
+              else { await navigator.clipboard.writeText(text); setShareMsg("Certificate details copied. Paste them where you want to share."); }
+            } catch { setShareMsg("Sharing was cancelled. Nothing was sent."); }
+          }} className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-[#0a2a5e] disabled:opacity-50" style={{ backgroundColor: "#d9a821" }}>
+            Share with my consent
+          </button>
+          {shareMsg ? <p role="status" className="mt-2 text-sm font-semibold text-[var(--text)]">{shareMsg}</p> : null}
         </div>
         <div style={{ backgroundColor: "#d9a821" }} className="mt-5 h-1.5 rounded" />
         <p className="mt-3 text-center text-sm font-semibold text-[var(--dim)]">
@@ -12554,6 +12689,49 @@ function RefundRequest({ payment }: { payment: PaymentT }) {
 }
 
 /* ---------- expiry wallet (all documents with dates) ---------- */
+
+
+/* ---------- certificate vault (item 16) ---------- */
+
+function CertificateVault({ applications }: { applications: ApplicationT[] }) {
+  const done = applications.filter((a) => a.status === "Completed");
+  return (
+    <section aria-label="Certificate vault" className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">Certificate vault</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Every digital certificate PortaGov issued for you, in one place.
+        Open one to check it live, download it, or share it only with
+        your consent. The Verify page shows if a certificate is real,
+        expired, or was withdrawn.
+      </p>
+      {done.length === 0 ? (
+        <p className="mt-3 text-sm font-semibold text-[var(--text)]">
+          No certificate yet. A certificate appears here when the
+          institution completes your application.
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {done.map((a) => (
+            <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-3">
+              <span className="text-sm text-[var(--text)]">
+                <strong>{a.service_name}</strong>
+                <span className="block text-xs text-[var(--dim)]">Tracking number {a.reference}</span>
+              </span>
+              <a href={`#/certificate/${a.id}`} className="rounded-full px-4 py-2 text-sm font-bold text-white" style={{ backgroundColor: "#0a2a5e" }}>
+                Open certificate
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-3 text-sm text-[var(--dim)]">
+        Anybody can check a certificate number on the{" "}
+        <a href="#/verify" className="font-semibold underline">Verify page</a>,
+        with no sign in needed.
+      </p>
+    </section>
+  );
+}
 
 function ExpiryWalletList({ profile }: { profile: ProfileT }) {
   const docs = useQuery({
