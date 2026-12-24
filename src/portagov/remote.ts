@@ -2261,6 +2261,20 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
     return { ok: true };
   },
 
+  async rejectApplication(args: any) {
+    requireOfficerScope("institution");
+    /* The desk Reject button: the backend reject action requires a
+       reason and records it as the citizen message. A refusal with
+       no reason is stopped in the case workspace before this call,
+       and the backend refuses it again. A 409 reason is shown on
+       the desk, never a silent local write. */
+    await staffApiCall(`/api/staff/applications/${args.id}/action`, {
+      method: "POST",
+      body: { action: "reject", note: args.statusNote || "", message: args.statusNote || "" },
+    }, "institution");
+    return { ok: true };
+  },
+
   async confirmReceipt(args: any) {
     requireOfficerScope("institution");
     try {
