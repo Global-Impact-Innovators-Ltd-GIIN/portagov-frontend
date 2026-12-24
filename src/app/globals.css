@@ -271,3 +271,13 @@ input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}
 a,button{transition:box-shadow .18s ease,transform .18s ease,filter .18s ease}
 @media(prefers-reduced-motion:reduce){a,button{transition:none}}
 h1{letter-spacing:-.02em}h2,h3{letter-spacing:-.01em}
+
+/* Item 17 accessibility pack: citizen chose reduce movement. */
+html[data-motion="reduce"] *,
+html[data-motion="reduce"] *::before,
+html[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
