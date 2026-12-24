@@ -2455,7 +2455,7 @@ function ProfileForm({
         </div>
         <div>
           <FieldLabel htmlFor="pf-suffix">Suffix (optional)</FieldLabel>
-          <select id="pf-suffix" className={inputCls} value={suffixChoice}
+          <select id="pf-suffix" required={false} aria-required={false} className={inputCls} value={suffixChoice}
             onChange={(e) => setSuffixChoice(e.target.value)} autoComplete="honorific-suffix">
             <option value="">No suffix</option>
             {SUFFIX_OPTIONS.map((s) => (
@@ -2600,7 +2600,7 @@ function ProfileForm({
             </div>
             <div>
               <FieldLabel htmlFor="pf-street">Street (optional)</FieldLabel>
-              <input id="pf-street" className={inputCls} value={draft.street}
+              <input id="pf-street" required={false} aria-required={false} className={inputCls} value={draft.street}
                 onChange={(e) => set({ street: e.target.value })}
                 placeholder="Street name or number" />
               <p className="mt-1 text-xs text-[var(--dim)]">
@@ -2639,7 +2639,7 @@ function ProfileForm({
         </div>
         <div>
           <FieldLabel htmlFor="pf-email">Email (optional, if you have one)</FieldLabel>
-          <input id="pf-email" {...FIELDS.createProfile.email} type="email" className={inputCls} value={draft.email}
+          <input id="pf-email" {...FIELDS.createProfile.email} required={false} aria-required={false} type="email" className={inputCls} value={draft.email}
             onChange={(e) => set({ email: e.target.value })} autoComplete="email" />
           <p className="mt-1 text-xs text-[var(--dim)]">Optional. Without email, your documents and messages stay in your PortaGov portal and updates go to your phone.</p>
         </div>
@@ -2724,7 +2724,7 @@ function ProfileForm({
             </div>
             <div>
               <FieldLabel htmlFor="pf-alt-num">That document's number (optional, if it has one)</FieldLabel>
-              <input id="pf-alt-num" {...FIELDS.createProfile.altIdNumber} className={inputCls} value={draft.altIdNumber}
+              <input id="pf-alt-num" {...FIELDS.createProfile.altIdNumber} required={false} aria-required={false} className={inputCls} value={draft.altIdNumber}
                 onChange={(e) => set({ altIdNumber: e.target.value })} />
             </div>
             {draft.altIdType === "Photo plus witness" ? (
@@ -2989,7 +2989,7 @@ function SignInPage({
     <div className="mx-auto max-w-2xl px-4 py-8">
       <div className="min-w-0 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
         <div className="p-4 text-white sm:p-6" style={{ backgroundColor: "#0a2a5e" }}>
-          <img src={logoMark} alt="PortaGov mark" className="h-16 w-16 rounded-full bg-white object-cover" />
+          <img src={logoMark} alt="PortaGov logo" className="h-16 w-16 rounded-full bg-white object-cover" />
           <h1 className="mt-3 font-display text-2xl font-extrabold">Sign in to PortaGov</h1>
           <p className="mt-1 text-sm text-white/85">
             Citizens. Services. Connected. Your account is protected: verified
@@ -3423,7 +3423,7 @@ function ProfilePhotoSection({
             <input
               type="file"
               accept="image/*"
-              className="hidden"
+              className="sr-only"
               aria-label="Choose a profile photo"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -4585,7 +4585,7 @@ function ApplyPage({
           {(businesses.data?.businesses ?? []).length > 0 ? (
             <div className="mt-3">
               <FieldLabel htmlFor="ap-business">File under my business (optional)</FieldLabel>
-              <select id="ap-business" className={inputCls} value={businessId}
+              <select id="ap-business" required={false} aria-required={false} className={inputCls} value={businessId}
                 onChange={(e) => setBusinessId(Number(e.target.value))}>
                 <option value={0}>No, this is personal</option>
                 {(businesses.data?.businesses ?? []).map((b) => (
@@ -5296,7 +5296,7 @@ function ApplicationDetailPage({
                 </div>
                 <div>
                   <FieldLabel htmlFor="pay-ref">Your reference from your phone (optional)</FieldLabel>
-                  <input id="pay-ref" {...FIELDS.recordPayment.transactionRef} required={false} className={inputCls} value={txnRef}
+                  <input id="pay-ref" {...FIELDS.recordPayment.transactionRef} required={false} aria-required={false} className={inputCls} value={txnRef}
                     onChange={(e) => setTxnRef(e.target.value)}
                     placeholder="Only if your MoMo message already gave you one" />
                   <p className="mt-1 text-xs text-[var(--dim)]">
@@ -6031,7 +6031,7 @@ function WalletDocRow({
           id={inputId}
           type="file"
           accept="image/*,application/pdf"
-          className="hidden"
+          className="sr-only"
           aria-label={`${saved ? "Update" : "Upload"} ${docType}`}
           onChange={(e) => {
             onPick(docType, e.target.files?.[0] ?? null);
@@ -9226,7 +9226,7 @@ export function App() {
       <footer className="mt-10 pb-16 text-white md:pb-0" style={{ backgroundColor: "#071f45" }}>
         <div className="mx-auto grid max-w-6xl gap-6 px-4 py-8 sm:grid-cols-2 lg:grid-cols-4">
           <div>
-            <img src={logoMark} alt="PortaGov mark" className="h-14 w-14 rounded-full bg-white object-cover" />
+            <img src={logoMark} alt="PortaGov logo" className="h-14 w-14 rounded-full bg-white object-cover" />
             <p className="mt-3 font-display text-lg font-bold">portagov</p>
             <p className="text-sm text-white/75">Citizens. Services. Connected.</p>
           </div>
@@ -10373,7 +10373,7 @@ function CertificatePage({ applicationId }: { applicationId: number }) {
     <div className="mx-auto max-w-3xl px-4 py-8">
       <div className="rounded-2xl border-4 bg-[var(--surface)] p-6" style={{ borderColor: "#0a2a5e" }}>
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <img src={logoMark} alt="PortaGov mark" className="h-20 w-20 rounded-full object-cover" />
+          <img src={logoMark} alt="PortaGov logo" className="h-20 w-20 rounded-full object-cover" />
           <div className="text-right">
             <p className="text-xs font-bold uppercase tracking-widest text-[var(--dim)]">
               Digital certificate
@@ -14824,7 +14824,7 @@ function VoiceNoteReply({
         <input
           type="file"
           accept="audio/*"
-          className="hidden"
+          className="sr-only"
           aria-label="Send a voice note to the institution"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -15601,7 +15601,7 @@ function PhotoFixTool({ profile }: { profile: ProfileT }) {
         <input
           type="file"
           accept="image/*"
-          className="hidden"
+          className="sr-only"
           aria-label="Choose a photo to fix"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -17289,7 +17289,7 @@ function OnboardingStudioPage() {
           </div>
           <div>
             <FieldLabel htmlFor="ob-mono">Logo letters (monogram, optional)</FieldLabel>
-            <input id="ob-mono" {...FIELDS.createInstitution.monogram} className={inputCls} value={form.monogram}
+            <input id="ob-mono" {...FIELDS.createInstitution.monogram} required={false} aria-required={false} className={inputCls} value={form.monogram}
               onChange={(e) => setForm({ ...form, monogram: e.target.value })}
               placeholder="Two or three letters, for example MF for a ministry. Blank makes them from the name." />
           </div>
@@ -18269,7 +18269,7 @@ function StaffPortalManager() {
         </div>
         <div>
           <FieldLabel htmlFor="st-scope">Scope (optional, for example an institution or county)</FieldLabel>
-          <input id="st-scope" {...FIELDS.createStaffAccount.scope} className={inputCls} value={scope}
+          <input id="st-scope" {...FIELDS.createStaffAccount.scope} required={false} aria-required={false} className={inputCls} value={scope}
             onChange={(e) => setScope(e.target.value)}
             placeholder="Blank means the whole platform" />
         </div>
@@ -18628,13 +18628,13 @@ function StaffPortalPage() {
               }}
             >
               <div>
-                <FieldLabel htmlFor="staff-name">Your full name (required)</FieldLabel>
-                <input id="staff-name" {...FIELDS.findStaff.name} className={inputCls} value={name}
+                <FieldLabel htmlFor="find-staff-name">Your full name (required)</FieldLabel>
+                <input id="find-staff-name" {...FIELDS.findStaff.name} className={inputCls} value={name}
                   onChange={(e) => setName(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true" />
               </div>
               <div>
-                <FieldLabel htmlFor="staff-phone">Your phone number (required)</FieldLabel>
-                <input id="staff-phone" {...FIELDS.findStaff.phone} className={inputCls} value={phone}
+                <FieldLabel htmlFor="find-staff-phone">Your phone number (required)</FieldLabel>
+                <input id="find-staff-phone" {...FIELDS.findStaff.phone} className={inputCls} value={phone}
                   onChange={(e) => setPhone(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true" />
               </div>
               <div>
@@ -18763,8 +18763,8 @@ function AgentPermissionsPanel({ profile }: { profile: ProfileT }) {
       </p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
-          <FieldLabel htmlFor="ap-agent">Approved agent</FieldLabel>
-          <select id="ap-agent" {...FIELDS.setAgentPermission.agentId} className={inputCls} value={agentId}
+          <FieldLabel htmlFor="perm-agent">Approved agent</FieldLabel>
+          <select id="perm-agent" {...FIELDS.setAgentPermission.agentId} className={inputCls} value={agentId}
             onChange={(e) => setAgentId(Number(e.target.value))}>
             <option value={0}>Choose an agent</option>
             {active.map((a) => (
