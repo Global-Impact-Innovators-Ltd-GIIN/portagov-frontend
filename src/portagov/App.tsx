@@ -36,6 +36,7 @@ import QRCode from "qrcode";
 import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
 import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning, sanitizeDraft, type ImageQuality } from "./citizenQuality";
 import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText, plainCopy, validateFamilyMember, type PhotoCheck } from "./citizenStudio";
+import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
@@ -6774,6 +6775,50 @@ function AppointmentsPage({ profile }: { profile: ProfileT }) {
     );
     return app ? serviceById(app.service_id) : undefined;
   };
+  const [reschedId, setReschedId] = useState(0);
+  const [reschedDate, setReschedDate] = useState("");
+  const [reschedSlot, setReschedSlot] = useState(TIME_SLOTS[1] ?? "");
+  const [reschedMsg, setReschedMsg] = useState("");
+  const reschedule = useMutation({
+    mutationFn: async (a: AppointmentT) => {
+      const problem = validateReschedule(
+        reschedDate,
+        new Date().toISOString().slice(0, 10),
+      );
+      if (problem) throw new Error(problem);
+      /* Book the new visit first, then cancel the old one, so the
+         citizen is never left with no appointment if booking fails. */
+      const booked = await api.bookAppointment({
+        profileId: profile.id,
+        applicationId: a.application_id,
+        kind:
+          a.kind === "Collection" || a.kind === "Interview"
+            ? a.kind
+            : "Biometrics",
+        office: a.office,
+        date: reschedDate,
+        timeSlot: reschedSlot,
+        groupSize: a.group_size || 1,
+      });
+      try {
+        await api.updateAppointmentStatus({ id: a.id, status: "Cancelled" });
+      } catch {
+        throw new Error(
+          `Your new visit is booked, ticket ${booked.ticket}, but the old visit could not be cancelled here. Cancel the old one below so you are not expected twice.`,
+        );
+      }
+      return booked;
+    },
+    onSuccess: (r) => {
+      setReschedMsg(
+        `Visit moved. Your new check in code is ${r.ticket}. Bring it with you, and PortaGov reminds you the day before.`,
+      );
+      setReschedId(0);
+      void queryClient.invalidateQueries({ queryKey: ["appointments"] });
+    },
+    onError: (e) =>
+      setReschedMsg(e instanceof Error ? e.message : "The visit could not be moved. Try again."),
+  });
   const setStatus = useMutation({
     mutationFn: async (args: { id: number; status: "Attended" | "Missed" | "Cancelled" | "Booked" }) =>
       await api.updateAppointmentStatus(args),
@@ -6785,8 +6830,15 @@ function AppointmentsPage({ profile }: { profile: ProfileT }) {
       <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">Appointments</h1>
       <p className="mt-1 text-[var(--dim)]">
         Your booked visits: biometrics, collection, and interviews. Book a new
-        one from any application's page.
+        one from any application's page, or move a booked visit below.
+        Times are Liberia office time, with your own timezone shown when
+        you live abroad.
       </p>
+      {reschedMsg ? (
+        <p role="status" className="mt-4 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {reschedMsg}
+        </p>
+      ) : null}
       <div className="mt-5 space-y-3">
         {appts.isPending ? (
           <p className="text-[var(--dim)]">Loading appointments...</p>
@@ -6799,8 +6851,15 @@ function AppointmentsPage({ profile }: { profile: ProfileT }) {
                     {a.kind}, {a.date}, {a.time_slot}
                   </p>
                   {a.ticket ? (
-                    <p className="text-sm font-bold" style={{ color: "#0a2a5e" }}>
-                      Ticket {a.ticket}
+                    <p className="text-sm font-bold text-[var(--text)]">
+                      Check in code {a.ticket}. Show this code when you arrive.
+                    </p>
+                  ) : null}
+                  {profile.timezone && profile.timezone !== "Africa/Monrovia" ? (
+                    <p className="text-sm text-[var(--dim)]">
+                      {appointmentInZone(a.date, a.time_slot, profile.timezone)
+                        ? `In your timezone, ${profile.timezone}: ${appointmentInZone(a.date, a.time_slot, profile.timezone)}. The office keeps Liberia time.`
+                        : `Your timezone is ${profile.timezone}. The office keeps Liberia time, so check the difference before you travel.`}
                     </p>
                   ) : null}
                   <p className="text-sm text-[var(--dim)]">{a.office}</p>
@@ -6825,7 +6884,46 @@ function AppointmentsPage({ profile }: { profile: ProfileT }) {
                   <GhostButton onClick={() => setStatus.mutate({ id: a.id, status: "Cancelled" })}>
                     Cancel appointment
                   </GhostButton>
+                  <GhostButton
+                    onClick={() => {
+                      setReschedId(reschedId === a.id ? 0 : a.id);
+                      setReschedMsg("");
+                    }}
+                  >
+                    Move this visit
+                  </GhostButton>
                 </div>
+              ) : null}
+              {a.status === "Booked" && reschedId === a.id ? (
+                <form
+                  className="mt-3 grid gap-3 rounded-lg bg-[var(--surface-alt)] p-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+                  onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    reschedule.mutate(a);
+                  }}
+                >
+                  <div>
+                    <FieldLabel htmlFor={`rs-date-${a.id}`}>New date</FieldLabel>
+                    <input id={`rs-date-${a.id}`} type="date" className={inputCls} value={reschedDate}
+                      onChange={(e) => setReschedDate(e.target.value)} />
+                  </div>
+                  <div>
+                    <FieldLabel htmlFor={`rs-slot-${a.id}`}>New time, Liberia office time</FieldLabel>
+                    <select id={`rs-slot-${a.id}`} className={inputCls} value={reschedSlot}
+                      onChange={(e) => setReschedSlot(e.target.value)}>
+                      {TIME_SLOTS.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <PrimaryButton type="submit" disabled={reschedule.isPending}>
+                    {reschedule.isPending ? "Moving..." : "Move visit"}
+                  </PrimaryButton>
+                  <p className="text-sm text-[var(--dim)] sm:col-span-3">
+                    The new visit is booked first, then the old one is
+                    cancelled, so you are never left with no appointment.
+                  </p>
+                </form>
               ) : null}
             </div>
           ))
@@ -6875,12 +6973,7 @@ function PaymentsPage({ profile }: { profile: ProfileT }) {
   const mine = (payments.data?.payments ?? []).filter((p: PaymentT) =>
     myAppIds.has(p.application_id),
   );
-  const shown =
-    q.trim() === ""
-      ? mine
-      : mine.filter((p: PaymentT) =>
-          p.application_ref.toLowerCase().includes(q.trim().toLowerCase()),
-        );
+  const shown = mine.filter((p: PaymentT) => paymentMatches(p, q));
   return (
     <div className="mx-auto max-w-4xl px-4 py-8">
       <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">Payments</h1>
@@ -6892,9 +6985,9 @@ function PaymentsPage({ profile }: { profile: ProfileT }) {
         <FraudWarning />
       </div>
       <div className="mt-4 max-w-sm">
-        <FieldLabel htmlFor="pay-search">Search by tracking number</FieldLabel>
+        <FieldLabel htmlFor="pay-search">Search by any of your numbers</FieldLabel>
         <input id="pay-search" className={inputCls} value={q}
-          onChange={(e) => setQ(e.target.value)} placeholder="PG-2026-00001" />
+          onChange={(e) => setQ(e.target.value)} placeholder="Tracking, billing or transaction number" />
       </div>
       <div className="mt-5 space-y-3">
         {payments.isPending || apps.isPending ? (
@@ -6911,15 +7004,20 @@ function PaymentsPage({ profile }: { profile: ProfileT }) {
                 {paymentMethodLabel(p)}, ${p.amount}, application {p.application_ref}
               </p>
               <p className="text-sm text-[var(--dim)]">
-                {p.service_name}, billing {p.billing_number}. Transaction {p.transaction_ref}, paid from {p.payer_phone},{" "}
-                {fmtDate(p.created_at)}. Status: {p.status}.
+                {p.service_name}, paid from {p.payer_phone}, {fmtDate(p.created_at)}. Status: {p.status}.
               </p>
+              <span className="mt-2 block rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+                <strong>Your numbers.</strong> Tracking {p.application_ref}.
+                Billing {p.billing_number || "not given"}. Transaction{" "}
+                {p.transaction_ref || "not given"}. Any one of these finds
+                the other two.
+              </span>
             </button>
           ))
         ) : (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center">
             <p className="font-display text-lg font-bold text-[var(--text)]">
-              {q.trim() ? "No payment matches that tracking number" : "No payments recorded yet"}
+              {q.trim() ? "No payment matches that number" : "No payments recorded yet"}
             </p>
             <p className="mx-auto mt-1 max-w-md text-sm text-[var(--dim)]">
               When you pay for a service with MTN MoMo or Orange Money, record
