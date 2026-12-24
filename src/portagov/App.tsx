@@ -38,6 +38,7 @@ import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning,
 import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText, plainCopy, validateFamilyMember, type PhotoCheck } from "./citizenStudio";
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
 import { USSD_MENU, assistantApprovedAnswer, smsPreview, ussdReply, type UssdChoice } from "./citizenChannels";
+import { caseChecklist, caseCounty, filterQueue, fourEyesCheck, fourEyesNote, isUrgentCase, queueSummary, riskFlags, sensitiveReasons, sortQueue, validateCaseDecision, EMPTY_QUEUE_FILTER, type QueueFilter } from "./institutionDesk";
 import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
@@ -7499,8 +7500,8 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
   const queryClient = useQueryClient();
   const flag = useFlags();
   const siblings = useQuery({
-    queryKey: ["institution-apps"],
-    queryFn: () => api.listInstitutionApplications({ limit: 100 }),
+    queryKey: ["institution-apps", 200],
+    queryFn: () => api.listInstitutionApplications({ limit: 200 }),
     refetchInterval: LIVE_POLL_MS,
   });
   const duplicate = flag("duplicate_warning")
@@ -7519,6 +7520,14 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
   );
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState(false);
+  const [attestedRequirements, setAttestedRequirements] = useState<string[]>([]);
+  const [secondOfficer, setSecondOfficer] = useState("");
+  const [secondChecked, setSecondChecked] = useState(false);
+  const [decisionError, setDecisionError] = useState("");
+  const staffRoster = useQuery({
+    queryKey: ["staff", app.institution],
+    queryFn: () => api.listStaff({ institution: app.institution }),
+  });
   /* The backend state machine, not the dropdown, decides what an
      officer may do next: approve only from in_review (it issues the
      certificate), ready only from approved, complete only from
@@ -7558,10 +7567,10 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
     );
   }, [app.status]);
   const update = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (statusOverride?: string) =>
       await api.updateApplicationStatus({
         id: app.id,
-        status: status as (typeof INSTITUTION_STATUSES)[number],
+        status: (statusOverride ?? status) as (typeof INSTITUTION_STATUSES)[number],
         statusNote: note,
         officerName:
           typeof window !== "undefined"
@@ -7576,8 +7585,8 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
     },
   });
   const approve = useMutation({
-    mutationFn: async () =>
-      await (api as any).approveApplication({ id: app.id, statusNote: note }),
+    mutationFn: async (statusNote: string) =>
+      await (api as any).approveApplication({ id: app.id, statusNote }),
     onSuccess: () => {
       setSaved(true);
       void queryClient.invalidateQueries({ queryKey: ["institution-apps"] });
@@ -7585,12 +7594,94 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
       void queryClient.invalidateQueries({ queryKey: ["applications"] });
     },
   });
+  const reject = useMutation({
+    mutationFn: async (reason: string) =>
+      await (api as any).rejectApplication({ id: app.id, statusNote: reason }),
+    onSuccess: () => {
+      setSaved(true);
+      void queryClient.invalidateQueries({ queryKey: ["institution-apps"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-apps"] });
+      void queryClient.invalidateQueries({ queryKey: ["applications"] });
+    },
+  });
+  const deskNow = Date.now();
+  const deskSiblings = siblings.data?.applications ?? [];
+  const caseRequirements = serviceById(app.service_id)?.requirements ?? [];
+  const checklist = caseChecklist(app, caseRequirements, deskSiblings, deskNow, {
+    siblingsLoaded: siblings.isSuccess,
+    siblingsLimit: 200,
+    attestedRequirements,
+  });
+  const caseFlags = riskFlags(app, deskSiblings, deskNow);
+  const sensitive = sensitiveReasons(app, deskSiblings, deskNow);
+  const firstOfficer =
+    typeof window !== "undefined" ? storage.get("portagov-officer") ?? "" : "";
+  const decideApprove = () => {
+    const check = validateCaseDecision({
+      decision: "approve",
+      reason: note,
+      missing: "",
+      checklist,
+    });
+    if (!check.ok) {
+      setDecisionError(check.message);
+      return;
+    }
+    const eyes = fourEyesCheck({
+      sensitive: sensitive.length > 0,
+      firstOfficer,
+      secondOfficer,
+      secondChecked,
+    });
+    if (!eyes.ok) {
+      setDecisionError(eyes.message);
+      return;
+    }
+    setDecisionError("");
+    const eyesNote =
+      sensitive.length > 0
+        ? fourEyesNote(firstOfficer, secondOfficer, sensitive)
+        : "";
+    approve.mutate([note.trim(), eyesNote].filter(Boolean).join(" "));
+  };
+  const decideReject = () => {
+    const check = validateCaseDecision({
+      decision: "reject",
+      reason: note,
+      missing: "",
+      checklist,
+    });
+    if (!check.ok) {
+      setDecisionError(check.message);
+      return;
+    }
+    setDecisionError("");
+    reject.mutate(note.trim());
+  };
+  const decideCorrection = () => {
+    const check = validateCaseDecision({
+      decision: "correction",
+      reason: "",
+      missing: note,
+      checklist,
+    });
+    if (!check.ok) {
+      setDecisionError(check.message);
+      return;
+    }
+    setDecisionError("");
+    setStatus("More information needed");
+    update.mutate("More information needed");
+  };
   const rowError =
-    update.error instanceof Error
+    decisionError ||
+    (update.error instanceof Error
       ? update.error.message
       : approve.error instanceof Error
         ? approve.error.message
-        : "";
+        : reject.error instanceof Error
+          ? reject.error.message
+          : "");
   const details = parseDetails(app.details);
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -7624,6 +7715,116 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
           starting work, so the citizen is never charged or processed twice.
         </p>
       ) : null}
+      <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-alt)] p-4">
+        <p className="font-display font-bold text-[var(--text)]">Case workspace</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {caseCounty(app)}. Check the documents side by side in Check
+          documents below, work the checklist, then approve, request a
+          correction naming exactly what is missing, or reject with a
+          reason the citizen can act on. The note box below carries the
+          correction list or the refusal reason.
+        </p>
+        {caseFlags.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {caseFlags.map((f) => (
+              <Chip key={f.key} tone="gold">{f.label}</Chip>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-2 text-sm text-[var(--dim)]">No risk flags on this case.</p>
+        )}
+        <ul className="mt-3 space-y-2">
+          {checklist.map((item) => (
+            <li key={item.label} className="flex items-start gap-2 text-sm text-[var(--text)]">
+              <span aria-hidden="true" className="mt-0.5 font-extrabold" style={{ color: item.ok ? "#137333" : "#b3261e" }}>
+                {item.ok ? "✓" : "✗"}
+              </span>
+              <span>
+                <strong>{item.label}.</strong> {item.detail}
+              </span>
+            </li>
+          ))}
+        </ul>
+        {caseRequirements.length > 0 ? (
+          <fieldset className="mt-3">
+            <legend className="text-sm font-bold text-[var(--text)]">
+              Tick each requirement only after opening the document side by side
+            </legend>
+            <div className="mt-2 space-y-1.5">
+              {caseRequirements.map((req) => (
+                <label key={req} className="flex items-start gap-2 text-sm text-[var(--text)]">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={attestedRequirements.includes(req)}
+                    onChange={(e) =>
+                      setAttestedRequirements(
+                        e.target.checked
+                          ? [...attestedRequirements, req]
+                          : attestedRequirements.filter((r) => r !== req),
+                      )
+                    }
+                  />
+                  <span>Checked: {req}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        ) : null}
+        {!siblings.isSuccess ? (
+          <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+            The institution case list has not loaded successfully yet, so the
+            duplicate check has not been done and approval is blocked until
+            it loads.
+          </p>
+        ) : null}
+        {sensitive.length > 0 ? (
+          <div className="mt-3 rounded-lg bg-[var(--surface)] p-3">
+            <p className="text-sm font-bold text-[var(--text)]">
+              Four eyes rule: sensitive approval, second officer required.
+            </p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Sensitive because: {sensitive.join(", ")}. A second officer,
+              different from {firstOfficer || "the officer approving"}, must
+              check the documents and checklist side by side. Both names are
+              recorded on the approval note.
+            </p>
+            {!firstOfficer ? (
+              <p role="alert" className="mt-2 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+                Your officer name is not recorded on this desk, so this
+                sensitive approval is blocked. Sign in again so your name is
+                known, then name a different second officer.
+              </p>
+            ) : null}
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <div>
+                <FieldLabel htmlFor={`second-officer-${app.id}`}>Second officer</FieldLabel>
+                <select id={`second-officer-${app.id}`} className={inputCls} value={secondOfficer}
+                  disabled={!firstOfficer}
+                  onChange={(e) => setSecondOfficer(e.target.value)}>
+                  <option value="">Choose the second officer</option>
+                  {(staffRoster.data?.staff ?? [])
+                    .filter((s) => s.name.trim().toLowerCase() !== firstOfficer.trim().toLowerCase())
+                    .map((s) => (
+                      <option key={s.id} value={s.name}>{s.name}{s.role ? `, ${s.role}` : ""}</option>
+                    ))}
+                </select>
+                {(staffRoster.data?.staff ?? []).length === 0 ? (
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    No officers on the roster yet. Add officers under Officers
+                    and roles, then a second officer can be named here.
+                  </p>
+                ) : null}
+              </div>
+              <label className="flex items-end gap-2 pb-2 text-sm font-semibold text-[var(--text)]">
+                <input type="checkbox" checked={secondChecked}
+                  onChange={(e) => setSecondChecked(e.target.checked)} />
+                Second officer checked the documents and checklist
+              </label>
+            </div>
+          </div>
+        ) : null}
+      </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-[220px_1fr_auto] sm:items-end">
         <div>
           <FieldLabel htmlFor={`inst-status-${app.id}`}>Set status</FieldLabel>
@@ -7644,11 +7845,17 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
         </div>
         <div className="flex flex-wrap gap-2">
           {canApprove ? (
-            <PrimaryButton onClick={() => approve.mutate()} disabled={approve.isPending || update.isPending}>
+            <PrimaryButton onClick={decideApprove} disabled={approve.isPending || update.isPending || reject.isPending}>
               {approve.isPending ? "Approving..." : "Approve application"}
             </PrimaryButton>
           ) : null}
-          <PrimaryButton onClick={() => update.mutate()} disabled={update.isPending || approve.isPending}>
+          <GhostButton onClick={decideCorrection} disabled={update.isPending || approve.isPending || reject.isPending}>
+            Request correction
+          </GhostButton>
+          <GhostButton onClick={decideReject} disabled={reject.isPending || approve.isPending || update.isPending}>
+            {reject.isPending ? "Rejecting..." : "Reject with reason"}
+          </GhostButton>
+          <PrimaryButton onClick={() => update.mutate(undefined)} disabled={update.isPending || approve.isPending || reject.isPending}>
             {update.isPending ? "Saving..." : saved ? "Saved" : "Update citizen"}
           </PrimaryButton>
         </div>
@@ -15883,6 +16090,7 @@ function sortOfficerQueue(list: ApplicationT[]): ApplicationT[] {
 }
 
 function OfficerWorkList({ institution }: { institution: string }) {
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>(EMPTY_QUEUE_FILTER);
   const apps = useQuery({
     queryKey: ["institution-apps"],
     queryFn: () => api.listInstitutionApplications({ limit: 100 }),
@@ -15910,6 +16118,11 @@ function OfficerWorkList({ institution }: { institution: string }) {
     (OFFICER_WAITING_STATUSES as readonly string[]).includes(a.status),
   );
   const urgentCount = waiting.filter(isOfficerUrgent).length;
+  const nowMs = Date.now();
+  const summary = queueSummary(waiting, nowMs);
+  const shownWaiting = sortQueue(filterQueue(waiting, queueFilter, nowMs), nowMs);
+  const queueCounties = [...new Set(waiting.map((a: ApplicationT) => caseCounty(a)))].sort();
+  const queueServices = [...new Set(waiting.map((a: ApplicationT) => a.service_name))].sort();
   const todayAppts = (appts.data?.appointments ?? []).filter(
     (a) => a.date === today,
   );
@@ -15924,12 +16137,14 @@ function OfficerWorkList({ institution }: { institution: string }) {
     officers.map((s) => ({
       name: s.name,
       role: s.role,
-      items: sortOfficerQueue(
-        waiting.filter((a) => lastOfficerByRef.get(a.reference) === s.name),
+      items: sortQueue(
+        shownWaiting.filter((a) => lastOfficerByRef.get(a.reference) === s.name),
+        nowMs,
       ),
     }));
-  const unassigned = sortOfficerQueue(
-    waiting.filter((a) => !lastOfficerByRef.get(a.reference)),
+  const unassigned = sortQueue(
+    shownWaiting.filter((a) => !lastOfficerByRef.get(a.reference)),
+    nowMs,
   );
   return (
     <div className="rounded-xl border-2 bg-[var(--surface)] p-5" style={{ borderColor: "#0a2a5e" }}>
@@ -15940,6 +16155,55 @@ function OfficerWorkList({ institution }: { institution: string }) {
         Who is waiting, who is urgent, and how long each person has waited.
         An application sits with the officer who last touched it. Urgent
         means Fast-track or Emergency, or waiting more than 48 hours.
+        Filter by county, service or risk flag, and every case shows its
+        county and its risk flags before an officer touches it.
+      </p>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        <div>
+          <FieldLabel htmlFor="queue-county">County</FieldLabel>
+          <select id="queue-county" className={inputCls} value={queueFilter.county}
+            onChange={(e) => setQueueFilter({ ...queueFilter, county: e.target.value })}>
+            <option value="">All counties</option>
+            {queueCounties.map((c) => (<option key={c} value={c}>{c}</option>))}
+          </select>
+        </div>
+        <div>
+          <FieldLabel htmlFor="queue-service">Service</FieldLabel>
+          <select id="queue-service" className={inputCls} value={queueFilter.service}
+            onChange={(e) => setQueueFilter({ ...queueFilter, service: e.target.value })}>
+            <option value="">All services</option>
+            {queueServices.map((s) => (<option key={s} value={s}>{s}</option>))}
+          </select>
+        </div>
+        <div>
+          <FieldLabel htmlFor="queue-risk">Risk flag</FieldLabel>
+          <select id="queue-risk" className={inputCls} value={queueFilter.risk}
+            onChange={(e) => setQueueFilter({ ...queueFilter, risk: e.target.value })}>
+            <option value="">All cases</option>
+            <option value="duplicate">Duplicate open case</option>
+            <option value="billing">Billing not confirmed paid</option>
+            <option value="waiting">Waiting over 48 hours</option>
+            <option value="priority">Fast-track or Emergency</option>
+            <option value="proxy">Another person collects</option>
+            <option value="diaspora">Diaspora case</option>
+            <option value="agent">Agent assisted</option>
+            <option value="documents">No documents attached</option>
+          </select>
+        </div>
+        <div>
+          <FieldLabel htmlFor="queue-search">Search the queue</FieldLabel>
+          <input id="queue-search" className={inputCls} value={queueFilter.search}
+            onChange={(e) => setQueueFilter({ ...queueFilter, search: e.target.value })}
+            placeholder="Reference, name, service, county" />
+        </div>
+        <label className="flex items-end gap-2 pb-2 text-sm font-semibold text-[var(--text)]">
+          <input type="checkbox" checked={queueFilter.urgentOnly}
+            onChange={(e) => setQueueFilter({ ...queueFilter, urgentOnly: e.target.checked })} />
+          Urgent only
+        </label>
+      </div>
+      <p className="mt-2 text-sm text-[var(--dim)]" aria-live="polite">
+        Showing {shownWaiting.length} of {summary.waiting} waiting, {summary.urgent} urgent, {summary.flagged} with risk flags.
       </p>
       <div className="mt-3 grid grid-cols-3 gap-2 text-center">
         {[
@@ -15992,8 +16256,11 @@ function OfficerWorkList({ institution }: { institution: string }) {
                   {g.items.map((a) => (
                     <li key={a.id} className="flex flex-wrap items-center gap-2">
                       <span>
-                        {a.reference}, {a.service_name}, {a.applicant_name}, waiting {waitLabel(a.created_at)}
+                        {a.reference}, {a.service_name}, {a.applicant_name}, {caseCounty(a)}, waiting {waitLabel(a.created_at)}
                       </span>
+                      {riskFlags(a, waiting, nowMs).map((f) => (
+                        <Chip key={f.key} tone="gold">{f.label}</Chip>
+                      ))}
                       {isOfficerUrgent(a) ? (
                         <Chip tone="gold">
                           Urgent{a.priority === "Emergency" || a.priority === "Fast-track" ? `, ${a.priority}` : ", waiting over 48 hours"}
@@ -16033,8 +16300,11 @@ function OfficerWorkList({ institution }: { institution: string }) {
               {unassigned.map((a) => (
                 <li key={a.id} className="flex flex-wrap items-center gap-2">
                   <span>
-                    {a.reference}, {a.service_name}, {a.applicant_name}, waiting {waitLabel(a.created_at)}
+                    {a.reference}, {a.service_name}, {a.applicant_name}, {caseCounty(a)}, waiting {waitLabel(a.created_at)}
                   </span>
+                  {riskFlags(a, waiting, nowMs).map((f) => (
+                    <Chip key={f.key} tone="gold">{f.label}</Chip>
+                  ))}
                   {isOfficerUrgent(a) ? (
                     <Chip tone="gold">
                       Urgent{a.priority === "Emergency" || a.priority === "Fast-track" ? `, ${a.priority}` : ", waiting over 48 hours"}
