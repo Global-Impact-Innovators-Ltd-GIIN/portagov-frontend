@@ -48,6 +48,7 @@
 // falls back to the local action, and the code says so where it does.
 
 import { Actions } from "./actions";
+import { canAccessScope, officerFailClosed, sessionKeyForScope, stripDemoCode, tokenKeyForScope, type OfficerScope } from "./officerScope";
 
 const DIRECT_API =
   (process.env.NEXT_PUBLIC_API_URL || "https://eliberia-backend.onrender.com").replace(/\/$/, "");
@@ -558,6 +559,7 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
    different keys. */
 export const STAFF_TOKEN_KEY = "portagov-staff-token-v1";
 export const STAFF_SESSION_KEY = "portagov-staff-session-v1";
+export type { OfficerScope };
 export const STAFF_ROLES = ["officer", "inst_admin", "admin"] as const;
 
 export type StaffSession = {
@@ -568,40 +570,51 @@ export type StaffSession = {
   phone: string;
 };
 
-function getStaffToken(): string {
-  return storeGet(STAFF_TOKEN_KEY) || "";
+function getStaffToken(scope: OfficerScope = "institution"): string {
+  return storeGet(tokenKeyForScope(scope)) || "";
+}
+function requireOfficerScope(scope: OfficerScope): void {
+  const session = readStaffSession(scope);
+  if (!getStaffToken(scope) || !session || !canAccessScope(session.role, scope)) throw officerFailClosed(scope);
 }
 
 /** Admin mail calls have no local fallback: without a staff
     session there is nothing to show, so throw plainly. */
 function requireStaffToken(): void {
-  if (!getStaffToken()) {
-    throw new Error("Sign in as an admin to use email.");
-  }
+  requireOfficerScope("platform");
 }
 
-function setStaffToken(token: string): void {
-  if (token) storeSet(STAFF_TOKEN_KEY, token);
-  else storeRemove(STAFF_TOKEN_KEY);
+function setStaffToken(token: string, scope: OfficerScope = "institution"): void {
+  if (token) storeSet(tokenKeyForScope(scope), token);
+  else storeRemove(tokenKeyForScope(scope));
+  storeRemove(STAFF_TOKEN_KEY);
 }
 
-export function readStaffSession(): StaffSession | null {
+export function readStaffSession(scope: OfficerScope = "institution"): StaffSession | null {
   try {
-    const raw = storeGet(STAFF_SESSION_KEY);
-    return raw ? (JSON.parse(raw) as StaffSession) : null;
+    const raw = storeGet(sessionKeyForScope(scope));
+    if (!raw) return null;
+    const session = JSON.parse(raw) as StaffSession;
+    return canAccessScope(session.role, scope) ? session : null;
   } catch {
     return null;
   }
 }
 
-function saveStaffSession(s: StaffSession | null): void {
-  if (s) storeSet(STAFF_SESSION_KEY, JSON.stringify(s));
-  else storeRemove(STAFF_SESSION_KEY);
+function saveStaffSession(s: StaffSession | null, scope: OfficerScope = "institution"): void {
+  if (s) storeSet(sessionKeyForScope(scope), JSON.stringify(s));
+  else storeRemove(sessionKeyForScope(scope));
+  storeRemove(STAFF_SESSION_KEY);
 }
 
-function clearStaffAuth(): void {
-  setStaffToken("");
-  saveStaffSession(null);
+function clearStaffAuth(scope?: OfficerScope): void {
+  if (scope) {
+    setStaffToken("", scope);
+    saveStaffSession(null, scope);
+  } else {
+    setStaffToken("", "institution"); setStaffToken("", "platform");
+    saveStaffSession(null, "institution"); saveStaffSession(null, "platform");
+  }
   storeRemove("portagov-officer");
 }
 
@@ -620,27 +633,27 @@ function sessionFromUser(u: any): StaffSession {
     staff token), refuse anything that is not an officer, inst_admin
     or admin, and store the session. A citizen account is refused
     here, before any desk data is fetched. */
-async function finishStaffLogin(res: any, phone: string): Promise<any> {
+async function finishStaffLogin(res: any, phone: string, scope: OfficerScope = "institution"): Promise<any> {
   if (!res?.token) return { ok: false, error: "Sign-in did not return a session. Try again." };
-  setStaffToken(res.token);
+  setStaffToken(res.token, scope);
   let user = res.user || null;
   if (!user?.role) {
     try {
-      user = await staffApiCall("/api/auth/me", {});
+      user = await staffApiCall("/api/auth/me", {}, scope);
     } catch {
       user = null;
     }
   }
   const role = String(user?.role || "");
-  if (!(STAFF_ROLES as readonly string[]).includes(role)) {
-    clearStaffAuth();
+  if (!canAccessScope(role, scope)) {
+    clearStaffAuth(scope);
     return {
       ok: false,
       error: "That account is a citizen account, not an officer account. Officers sign in here with the email or phone number and password the platform gave them.",
     };
   }
   const staff = sessionFromUser({ ...(user || {}), phone: user?.phone || phone });
-  saveStaffSession(staff);
+  saveStaffSession(staff, scope);
   storeSet("portagov-officer", staff.name);
   return { ok: true, staff };
 }
@@ -651,9 +664,9 @@ async function finishStaffLogin(res: any, phone: string): Promise<any> {
     403 is different: the token is valid but the role may not use that
     endpoint (for example an officer asking for the admin list), so it
     throws without signing the officer out. */
-async function staffApiCall(path: string, opts: { method?: string; body?: any; form?: FormData } = {}): Promise<any> {
+async function staffApiCall(path: string, opts: { method?: string; body?: any; form?: FormData } = {}, scope: OfficerScope = "platform"): Promise<any> {
   const headers: Record<string, string> = {};
-  const token = getStaffToken();
+  const token = getStaffToken(scope);
   if (token) headers["Authorization"] = `Bearer ${token}`;
   let body: any = undefined;
   if (opts.form) {
@@ -675,7 +688,7 @@ async function staffApiCall(path: string, opts: { method?: string; body?: any; f
     data = null;
   }
   if (!res.ok) {
-    if (res.status === 401) clearStaffAuth();
+    if (res.status === 401) clearStaffAuth(scope);
     const msg = (data && (data.error || data.message)) || `Request failed (${res.status}). Try again.`;
     const err = new Error(String(msg)) as Error & { status?: number };
     err.status = res.status;
@@ -780,7 +793,7 @@ function toStaffApplication(b: any): any {
     ever sends one: the institution never sees an application before
     the platform releases it. */
 async function fetchStaffApplications(): Promise<any[]> {
-  const res = await staffApiCall("/api/staff/applications", {});
+  const res = await staffApiCall("/api/staff/applications", {}, "institution");
   return staffRows(res).map(toStaffApplication).filter((a: any) => a.released);
 }
 
@@ -981,7 +994,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
     // The code is returned by the backend only while EXPOSE_OTP is on
     // (Render demo setting). Once real SMS is wired, the code arrives by
     // SMS and this field is empty; the sign-in screen must not invent one.
-    return { profile_id: res.user.id, demo_code: res.dev_otp || "", needs_email: Boolean(args.email) };
+    return { profile_id: res.user.id, demo_code: "", needs_email: Boolean(args.email) };
   },
 
   async verifyPhoneCode(args: any) {
@@ -1036,7 +1049,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
         result: "need_code",
         ...empty,
         profile_id: profile?.id || 0,
-        demo_code: res.dev_otp || "",
+        demo_code: "",
         code_channels: res.code_channels || ["sms"],
         new_device: true,
       };
@@ -1679,8 +1692,8 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       that field stays blank here. Signed in and the live call fails:
       throw, never show seed payments. */
   async listPlatformPayments(_args: any) {
-    if (!getStaffToken()) return (Actions as any).listPayments({ limit: 100 });
-    const res = await staffApiCall("/api/staff/payments", {});
+    requireOfficerScope("platform");
+    const res = await staffApiCall("/api/staff/payments", {}, "platform");
     const items = staffRows(res, "items");
     return {
       payments: items.map((p: any) => ({
@@ -2005,8 +2018,9 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
      endpoints, createInstitution / setInstitutionStatus /
      listOnboardedInstitutions are the three functions to wire. */
 
-  async getStaffSession(_args: any) {
-    const existing = readStaffSession();
+  async getStaffSession(args: any) {
+    const scope: OfficerScope = args?.scope === "platform" ? "platform" : "institution";
+    const existing = readStaffSession(scope);
     if (existing) return { staff: existing };
     /* An admin or officer who signed in through the citizen sign-in
        already holds a valid token for their role: the backend issues
@@ -2019,14 +2033,14 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
        safe: staff sign-out only clears the local staff key, and the
        backend has no single-session logout to revoke the token. */
     const citizenToken = getToken();
-    if (!citizenToken || getStaffToken()) return { staff: null };
+    if (!citizenToken || getStaffToken(scope)) return { staff: null };
     try {
       const me = await apiCall("/api/auth/me", {});
       const role = String(me?.role || "");
-      if (!(STAFF_ROLES as readonly string[]).includes(role)) return { staff: null };
-      setStaffToken(citizenToken);
+      if (!canAccessScope(role, scope)) return { staff: null };
+      setStaffToken(citizenToken, scope);
       const staff = sessionFromUser(me);
-      saveStaffSession(staff);
+      saveStaffSession(staff, scope);
       storeSet("portagov-officer", staff.name);
       return { staff };
     } catch {
@@ -2052,10 +2066,11 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       if (e?.status === 423) return { ok: false, error: "That account is locked for 15 minutes after too many wrong passwords." };
       throw e;
     }
+    const scope: OfficerScope = args.scope === "platform" ? "platform" : "institution";
     if (res.two_factor) {
-      return { ok: false, need_code: true, demo_code: res.dev_otp || "", code_channels: res.code_channels || ["sms"], identifier, phone: args.phone ?? identifier };
+      return stripDemoCode({ ok: false, need_code: true, demo_code: "", code_channels: res.code_channels || ["sms"], identifier, phone: args.phone ?? identifier });
     }
-    return finishStaffLogin(res, identifier);
+    return finishStaffLogin(res, identifier, scope);
   },
 
   async staffVerifyCode(args: any) {
@@ -2073,21 +2088,22 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       if (e?.status === 423) return { ok: false, error: "That account is locked for 15 minutes after too many wrong codes." };
       throw e;
     }
-    return finishStaffLogin(res, identifier);
+    return finishStaffLogin(res, identifier, args.scope === "platform" ? "platform" : "institution");
   },
 
-  async staffSignOut(_args: any) {
+  async staffSignOut(args: any) {
+    const scope: OfficerScope = args?.scope === "platform" ? "platform" : "institution";
     try {
-      await staffApiCall("/api/auth/logout", { method: "POST", body: {} });
+      await staffApiCall("/api/auth/logout", { method: "POST", body: {} }, scope);
     } catch {
       // The token is cleared locally either way.
     }
-    clearStaffAuth();
+    clearStaffAuth(scope);
     return { ok: true };
   },
 
   async listInstitutionApplications(args: any) {
-    if (!getStaffToken()) return (Actions as any).listInstitutionApplications(args);
+    requireOfficerScope("institution");
     try {
       const applications = await fetchStaffApplications();
       return { applications: applications.slice(0, args?.limit || 100) };
@@ -2095,23 +2111,23 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       if (isAuthError(e)) throw e;
       // Backend unreachable: local desk only, and the local action
       // itself only ever returns released applications.
-      return (Actions as any).listInstitutionApplications(args);
+      throw officerFailClosed("institution");
     }
   },
 
   async listDiasporaApplications(args: any) {
-    if (!getStaffToken()) return (Actions as any).listDiasporaApplications(args);
+    requireOfficerScope("institution");
     try {
       const apps = await fetchStaffApplications();
       return { applications: apps.filter((a: any) => a.channel === "Diaspora").slice(0, args?.limit || 100) };
     } catch (e: any) {
       if (isAuthError(e)) throw e;
-      return (Actions as any).listDiasporaApplications(args);
+      throw officerFailClosed("institution");
     }
   },
 
   async listAllApplications(args: any) {
-    if (!getStaffToken()) return (Actions as any).listAllApplications(args);
+    requireOfficerScope("platform");
     // Signed in: the live queue, or a plain error. Never silently
     // substitute the local demo queue: that hid held applications
     // from the console and showed seed rows instead.
@@ -2184,6 +2200,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async updateApplicationStatus(args: any) {
+    requireOfficerScope("institution");
     /* Frontend status word -> backend action. The desk picker speaks
        frontend words; the backend speaks actions. "In review" and
        "Received" both start the review: the backend moves a submitted
@@ -2203,7 +2220,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       "Submitted to PortaGov": "send_back",
     };
     const action = actionMap[args.status];
-    if (!action || !getStaffToken()) return (Actions as any).updateApplicationStatus(args);
+    if (!action) throw officerFailClosed("institution");
     /* Signed in: a failed live status change is a real failure, and
        the desk shows the backend's reason. A 409 means the backend
        state machine refused the move (for example Ready from
@@ -2215,32 +2232,27 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
     await staffApiCall(`/api/staff/applications/${args.id}/action`, {
       method: "POST",
       body: { action, note: args.statusNote || "", message: args.statusNote || "" },
-    });
+    }, "institution");
     return { ok: true };
   },
 
   async approveApplication(args: any) {
+    requireOfficerScope("institution");
     /* The desk Approve button: the backend approve action issues
        the certificate. It only works from in_review at the final
        workflow stage; anything else is a 409 with the reason, shown
        on the desk, never a silent local write. Without a staff
        session this is the local demo desk, so approve there is the
        local status move to Ready for collection. */
-    if (!getStaffToken()) {
-      return (Actions as any).updateApplicationStatus({
-        ...args,
-        status: "Ready for collection",
-      });
-    }
     await staffApiCall(`/api/staff/applications/${args.id}/action`, {
       method: "POST",
       body: { action: "approve", note: args.statusNote || "", message: args.statusNote || "" },
-    });
+    }, "institution");
     return { ok: true };
   },
 
   async confirmReceipt(args: any) {
-    if (!getStaffToken()) return (Actions as any).confirmReceipt(args);
+    requireOfficerScope("institution");
     try {
       await staffApiCall(`/api/staff/applications/${args.id}/action`, {
         method: "POST",
@@ -2253,12 +2265,12 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       return { ok: true };
     } catch (e: any) {
       if (isAuthError(e) || (e?.status >= 400 && e?.status < 500)) throw e;
-      return (Actions as any).confirmReceipt(args);
+      throw officerFailClosed("institution");
     }
   },
 
   async requestMoreInfo(args: any) {
-    if (!getStaffToken()) return (Actions as any).requestMoreInfo(args);
+    requireOfficerScope("institution");
     try {
       await staffApiCall(`/api/staff/applications/${args.id}/action`, {
         method: "POST",
@@ -2271,12 +2283,12 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       return { ok: true };
     } catch (e: any) {
       if (isAuthError(e) || (e?.status >= 400 && e?.status < 500)) throw e;
-      return (Actions as any).requestMoreInfo(args);
+      throw officerFailClosed("institution");
     }
   },
 
   async sendInstitutionMessage(args: any) {
-    if (!getStaffToken()) return (Actions as any).sendInstitutionMessage(args);
+    requireOfficerScope("institution");
     try {
       await staffApiCall(`/api/applications/${args.applicationId}/messages`, {
         method: "POST",
@@ -2285,7 +2297,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       return { ok: true };
     } catch (e: any) {
       if (isAuthError(e) || (e?.status >= 400 && e?.status < 500)) throw e;
-      return (Actions as any).sendInstitutionMessage(args);
+      throw officerFailClosed("institution");
     }
   },
 
@@ -2303,6 +2315,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async listApplicationMessages(args: any) {
+    requireOfficerScope("institution");
     // Officer side first when a staff session exists: the desk thread.
     if (getStaffToken()) {
       try {
@@ -2376,28 +2389,28 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async releaseApplication(args: any) {
-    if (!getStaffToken()) return (Actions as any).releaseApplication(args);
+    requireOfficerScope("platform");
     // The release endpoint is live on the backend. A failure here
     // is a real failure: never silently "release" in the local demo
     // store while the live application stays held.
     await staffApiCall(`/api/admin/applications/${args.id}/release`, {
       method: "POST",
       body: { note: args.statusNote || "" },
-    });
+    }, "platform");
     return { ok: true };
   },
 
   async recallApplication(args: any) {
-    if (!getStaffToken()) return (Actions as any).recallApplication(args);
+    requireOfficerScope("platform");
     await staffApiCall(`/api/admin/applications/${args.id}/recall`, {
       method: "POST",
       body: { note: args.statusNote || "" },
-    });
+    }, "platform");
     return { ok: true };
   },
 
   async getReleaseMode(_args: any) {
-    if (!getStaffToken()) return (Actions as any).getReleaseMode({});
+    requireOfficerScope("platform");
     // Signed in: the live setting, or a plain error. Never show the
     // local demo mode as if it were the platform's real rule.
     const mode = await readReleaseMode();
@@ -2406,7 +2419,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async setReleaseMode(args: any) {
-    if (!getStaffToken()) return (Actions as any).setReleaseMode(args);
+    requireOfficerScope("platform");
     // Signed in: the live setting, or a plain error. Never flip the
     // local demo mode and show it as the platform's real rule.
     const done = await writeReleaseMode(args.mode);
@@ -2415,9 +2428,9 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async getReport(_args: any) {
-    if (!getStaffToken()) return (Actions as any).getReport({});
+    requireOfficerScope("platform");
     try {
-      const s = await staffApiCall("/api/admin/stats", {});
+      const s = await staffApiCall("/api/admin/stats", {}, "platform");
       const tally = (values: string[]) => {
         const map = new Map<string, number>();
         for (const v of values) map.set(v, (map.get(v) ?? 0) + 1);
@@ -2464,7 +2477,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
          exists; that gap is named in the PR, not papered over. */
       if (!totalPayments) {
         try {
-          const res = await staffApiCall("/api/staff/payments", {});
+          const res = await staffApiCall("/api/staff/payments", {}, "platform");
           totalPayments = staffRows(res, "items").length;
         } catch {
           // Keep the stats value rather than failing the report.
@@ -2502,7 +2515,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async listAuditLog(args: any) {
-    if (!getStaffToken()) return (Actions as any).listAuditLog(args);
+    requireOfficerScope("platform");
     try {
       const q = new URLSearchParams();
       if (args?.institution) q.set("institution", args.institution);
@@ -2523,12 +2536,12 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       return { entries };
     } catch (e: any) {
       if (isAuthError(e)) throw e;
-      return (Actions as any).listAuditLog(args);
+      throw officerFailClosed("platform");
     }
   },
 
   async getDailySummary(_args: any) {
-    if (!getStaffToken()) return (Actions as any).getDailySummary({});
+    requireOfficerScope("platform");
     /* Live Morning summary for the console: tallied from the live
        admin queue and the live platform payments, not the local demo
        store, which always read 0 in a fresh browser (verified live
@@ -2542,14 +2555,13 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
     const dayMs = 24 * 3600 * 1000;
     let paymentsToday = 0;
     try {
-      const res = await staffApiCall("/api/staff/payments", {});
+      const res = await staffApiCall("/api/staff/payments", {}, "platform");
       paymentsToday = staffRows(res, "items").filter(
         (p: any) => new Date(p.created_at || 0) >= start,
       ).length;
     } catch {
       paymentsToday = 0;
     }
-    const local = await (Actions as any).getDailySummary({}).catch(() => null);
     return {
       date_label: start.toLocaleDateString("en-GB", {
         weekday: "long",
@@ -2563,14 +2575,14 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       stuck_over_24h: apps.filter(
         (a: any) => !a.released && Date.now() - new Date(a.created_at).getTime() > dayMs,
       ).length,
-      open_tickets: Number(local?.open_tickets ?? 0),
+      open_tickets: 0,
       payments_today: paymentsToday,
       completed_total: apps.filter((a: any) => a.status === "Completed").length,
     };
   },
 
   async getInstitutionDailySummary(args: any) {
-    if (!getStaffToken()) return (Actions as any).getInstitutionDailySummary(args);
+    requireOfficerScope("institution");
     try {
       // Counted from the live released queue, not the local store.
       const apps = await fetchStaffApplications();
@@ -2597,14 +2609,14 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       };
     } catch (e: any) {
       if (isAuthError(e)) throw e;
-      return (Actions as any).getInstitutionDailySummary(args);
+      throw officerFailClosed("institution");
     }
   },
 
   async listStaff(args: any) {
-    if (!getStaffToken()) return (Actions as any).listStaff(args);
+    requireOfficerScope("platform");
     try {
-      const res = await staffApiCall("/api/admin/officers", {});
+      const res = await staffApiCall("/api/admin/officers", {}, "platform");
       const rows = staffRows(res, "officers");
       const staff = rows
         .map((r: any, i: number) => ({
@@ -2619,12 +2631,12 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
     } catch {
       // The roster is secondary: any backend failure shows the local
       // roster rather than breaking the desk.
-      return (Actions as any).listStaff(args);
+      throw officerFailClosed("platform");
     }
   },
 
   async addStaff(args: any) {
-    if (!getStaffToken()) return (Actions as any).addStaff(args);
+    requireOfficerScope("platform");
     try {
       await staffApiCall("/api/admin/officers", {
         method: "POST",
@@ -2639,7 +2651,7 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
       return { ok: true };
     } catch (e: any) {
       if (isAuthError(e) || (e?.status >= 400 && e?.status < 500)) throw e;
-      return (Actions as any).addStaff(args);
+      throw officerFailClosed("platform");
     }
   },
 
