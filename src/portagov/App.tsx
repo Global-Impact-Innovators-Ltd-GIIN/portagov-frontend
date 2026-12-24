@@ -279,14 +279,14 @@ function StaffSignInForm({ onSignedIn, scope }: { onSignedIn: (s: OfficerSession
         >
           <div>
             <FieldLabel htmlFor="officer-identifier">Your email or phone number (required)</FieldLabel>
-            <input id="officer-identifier" className={inputCls} value={identifier}
-              onChange={(e) => setIdentifier(e.target.value)} autoComplete="username"
+            <input id="officer-identifier" name="portagov-officer-identifier" className={inputCls} value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true"
               placeholder="you@example.com or 770 000 000" />
           </div>
           <div>
             <FieldLabel htmlFor="officer-password">Your password (required)</FieldLabel>
-            <input id="officer-password" type="password" className={inputCls} value={password}
-              onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+            <input id="officer-password" name="portagov-officer-password" type="password" className={inputCls} value={password}
+              onChange={(e) => setPassword(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true" />
           </div>
           {error ? (
             <p role="alert" className="rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
@@ -2638,9 +2638,10 @@ function ProfileForm({
           </p>
         </div>
         <div>
-          <FieldLabel htmlFor="pf-email">Email, if you have one</FieldLabel>
+          <FieldLabel htmlFor="pf-email">Email (optional, if you have one)</FieldLabel>
           <input id="pf-email" {...FIELDS.createProfile.email} type="email" className={inputCls} value={draft.email}
             onChange={(e) => set({ email: e.target.value })} autoComplete="email" />
+          <p className="mt-1 text-xs text-[var(--dim)]">Optional. Without email, your documents and messages stay in your PortaGov portal and updates go to your phone.</p>
         </div>
         <div>
           <FieldLabel htmlFor="pf-emg-name">Emergency contact name</FieldLabel>
@@ -2722,7 +2723,7 @@ function ProfileForm({
               </select>
             </div>
             <div>
-              <FieldLabel htmlFor="pf-alt-num">That document's number, if it has one</FieldLabel>
+              <FieldLabel htmlFor="pf-alt-num">That document's number (optional, if it has one)</FieldLabel>
               <input id="pf-alt-num" {...FIELDS.createProfile.altIdNumber} className={inputCls} value={draft.altIdNumber}
                 onChange={(e) => set({ altIdNumber: e.target.value })} />
             </div>
@@ -8631,6 +8632,7 @@ export function App() {
   /* The console header reads the same staff sign-in as the console
      body, so the two never disagree about who is signed in. */
   const [officerSession, , officerSignOut] = useOfficerSession("platform");
+  const consoleSignedIn = !!officerSession && canAccessScope(officerSession.role, "platform");
   const consoleSection = useConsoleSection();
 
   const flag = useFlags();
@@ -9124,7 +9126,7 @@ export function App() {
             )}
           </div>
         </div>
-        {portal === "platform" ? (
+        {portal === "platform" && consoleSignedIn ? (
           <nav aria-label="Console" className="mx-auto flex max-w-6xl flex-wrap gap-1 px-4 pb-2 md:flex-nowrap md:overflow-x-auto">
             {CONSOLE_SECTIONS.map((s) => (
               <a
@@ -9267,7 +9269,7 @@ export function App() {
             </>
           ) : (
             <>
-              {portal === "platform" ? (
+              {portal === "platform" && consoleSignedIn ? (
                 <div className="text-sm leading-relaxed text-white/80">
                   <p className="font-bold text-white">PortaGov Console</p>
                   <p className="mt-1">
@@ -9355,7 +9357,7 @@ export function App() {
               </a>
             ))}
           </div>
-        ) : portal === "platform" ? (
+        ) : portal === "platform" && consoleSignedIn ? (
           <div className="grid grid-cols-4">
             {(
               [
@@ -11130,7 +11132,17 @@ function QueuesPage({ profile }: { profile: ProfileT | null }) {
   const queues = useQuery({
     queryKey: ["queues"],
     queryFn: () => api.getOfficeQueues({}),
+    enabled: !!profile,
   });
+  if (!profile) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-10">
+        <h1 className="font-display text-3xl font-extrabold text-[var(--text)]">County queues</h1>
+        <p className="mt-2 text-[var(--dim)]">Sign in first. Queue numbers are not shown before sign in.</p>
+        <div className="mt-5"><a href="#/signin" className="underline font-bold text-[var(--text)]">Sign in to PortaGov</a></div>
+      </div>
+    );
+  }
   const rows = queues.data?.rows ?? [];
   const byOffice = new Map<string, { total: number; days: { date: string; booked: number }[] }>();
   for (const r of rows) {
@@ -17232,7 +17244,12 @@ function OnboardingStudioPage() {
             e.preventDefault();
             setError("");
             if (form.name.trim().length < 3) {
-              setError("The institution's full official name is required, exactly as it is registered.");
+              setError("Institution name (required): the full official name is required, exactly as it is registered.");
+              return;
+            }
+            if (form.monogram.trim() && !/^[A-Za-z]{2,3}$/.test(form.monogram.trim())) {
+              setError("Logo letters (monogram): use two or three letters only, or leave this field blank and PortaGov will make the logo letters from the institution name.");
+              document.getElementById("ob-mono")?.focus();
               return;
             }
             create.mutate();
@@ -17271,7 +17288,7 @@ function OnboardingStudioPage() {
             <p className="mt-1 text-xs text-[var(--dim)]">The colour of the portal's header band. PortaGov gold stays as the shared accent.</p>
           </div>
           <div>
-            <FieldLabel htmlFor="ob-mono">Logo letters (monogram)</FieldLabel>
+            <FieldLabel htmlFor="ob-mono">Logo letters (monogram, optional)</FieldLabel>
             <input id="ob-mono" {...FIELDS.createInstitution.monogram} className={inputCls} value={form.monogram}
               onChange={(e) => setForm({ ...form, monogram: e.target.value })}
               placeholder="Two or three letters, for example MF for a ministry. Blank makes them from the name." />
@@ -18613,17 +18630,17 @@ function StaffPortalPage() {
               <div>
                 <FieldLabel htmlFor="staff-name">Your full name (required)</FieldLabel>
                 <input id="staff-name" {...FIELDS.findStaff.name} className={inputCls} value={name}
-                  onChange={(e) => setName(e.target.value)} autoComplete="name" />
+                  onChange={(e) => setName(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true" />
               </div>
               <div>
                 <FieldLabel htmlFor="staff-phone">Your phone number (required)</FieldLabel>
                 <input id="staff-phone" {...FIELDS.findStaff.phone} className={inputCls} value={phone}
-                  onChange={(e) => setPhone(e.target.value)} autoComplete="tel" />
+                  onChange={(e) => setPhone(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true" />
               </div>
               <div>
                 <FieldLabel htmlFor="staff-password">Your password (required)</FieldLabel>
                 <input id="staff-password" type="password" {...FIELDS.findStaff.password} className={inputCls} value={staffPassword}
-                  onChange={(e) => setStaffPassword(e.target.value)} autoComplete="current-password" />
+                  onChange={(e) => setStaffPassword(e.target.value)} autoComplete="off" data-lpignore="true" data-1p-ignore="true" />
               </div>
               {error ? (
                 <p role="alert" className="rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
