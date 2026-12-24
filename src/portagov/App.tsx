@@ -2450,7 +2450,7 @@ function ProfileForm({
         </div>
         <div>
           <FieldLabel htmlFor="pf-surname">Surname</FieldLabel>
-          <input id="pf-surname" className={inputCls} value={draft.surname}
+          <input id="pf-surname" required aria-required={true} className={inputCls} value={draft.surname}
             onChange={(e) => set({ surname: e.target.value })} autoComplete="family-name" />
         </div>
         <div>
@@ -2484,12 +2484,12 @@ function ProfileForm({
         </div>
         <div>
           <FieldLabel htmlFor="pf-dob">Date of birth</FieldLabel>
-          <input id="pf-dob" type="date" className={inputCls} value={draft.dateOfBirth}
+          <input id="pf-dob" required aria-required={true} type="date" className={inputCls} value={draft.dateOfBirth}
             onChange={(e) => set({ dateOfBirth: e.target.value })} />
         </div>
         <div>
           <FieldLabel htmlFor="pf-pob">Place of birth</FieldLabel>
-          <select id="pf-pob" className={inputCls} value={draft.placeOfBirth}
+          <select id="pf-pob" required aria-required={true} className={inputCls} value={draft.placeOfBirth}
             onChange={(e) => set({ placeOfBirth: e.target.value })}>
             <option value="">Choose your country</option>
             {draft.placeOfBirth && !COUNTRIES.includes(draft.placeOfBirth) ? (
@@ -2570,7 +2570,7 @@ function ProfileForm({
             </div>
             <div>
               <FieldLabel htmlFor="pf-district">District</FieldLabel>
-              <select id="pf-district" className={inputCls} value={draft.district}
+              <select id="pf-district" required aria-required={true} className={inputCls} value={draft.district}
                 onChange={(e) => set({ district: e.target.value, community: "", communityOther: "" })}>
                 <option value="">Choose your district</option>
                 {(DISTRICTS[draft.county] ?? []).map((d) => (
@@ -2580,7 +2580,7 @@ function ProfileForm({
             </div>
             <div>
               <FieldLabel htmlFor="pf-community">Community</FieldLabel>
-              <select id="pf-community" className={inputCls} value={draft.community}
+              <select id="pf-community" required aria-required={true} className={inputCls} value={draft.community}
                 disabled={!draft.district}
                 onChange={(e) => set({ community: e.target.value })}>
                 <option value="">{draft.district ? "Choose your community" : "Choose your district first"}</option>
@@ -2768,7 +2768,7 @@ function ProfileForm({
             </div>
             <div>
               <FieldLabel htmlFor="pf-pw2">Type the password again</FieldLabel>
-              <input id="pf-pw2" type="password" className={inputCls} value={confirmPassword}
+              <input id="pf-pw2" required aria-required={true} type="password" className={inputCls} value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)} autoComplete="new-password" />
             </div>
           </div>
@@ -2852,6 +2852,8 @@ function ProfileForm({
           <label className="mt-4 flex items-start gap-2 text-sm text-[var(--text)]">
             <input
               type="checkbox"
+              required
+              aria-required={true}
               checked={declared}
               onChange={(e) => setDeclared(e.target.checked)}
               className="mt-1 h-4 w-4 shrink-0"
@@ -2868,6 +2870,8 @@ function ProfileForm({
             </FieldLabel>
             <input
               id="pf-signature"
+              required
+              aria-required={true}
               className={inputCls}
               value={signature}
               onChange={(e) => setSignature(e.target.value)}
