@@ -2,7 +2,7 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "PortaGov - Citizens. Services. Connected.",
+    name: "PortaGov: Citizens. Services. Connected.",
     short_name: "PortaGov",
     description:
       "Apply, pay, track and receive government documents from home, in Liberia and abroad.",

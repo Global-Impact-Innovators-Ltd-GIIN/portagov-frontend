@@ -15,7 +15,7 @@ const bodyFont = Public_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "PortaGov - Citizens. Services. Connected.",
+  title: "PortaGov: Citizens. Services. Connected.",
   description:
     "Apply for birth certificates, passports, police clearance and more from home. Pay by mobile money, track every step, and collect at your county centre or a Liberian embassy.",
   metadataBase: new URL("https://portagov-frontend.vercel.app"),

@@ -35,6 +35,7 @@ SERVICE_CENTRE_HOURS,
 import QRCode from "qrcode";
 import { FEE_BANDS, filterServices, finderActive } from "./citizenFinder";
 import { cutEdgeWarning, decodeDraftTransfer, encodeDraftTransfer, glareWarning, sanitizeDraft, type ImageQuality } from "./citizenQuality";
+import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText, plainCopy, validateFamilyMember, type PhotoCheck } from "./citizenStudio";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
@@ -6964,6 +6965,7 @@ function FamilyPage({ profile }: { profile: ProfileT }) {
       setFullName("");
       setDob("");
       setNid("");
+      setConsent(false);
       void queryClient.invalidateQueries({ queryKey: ["family"] });
     },
     onError: (e) =>
@@ -6992,8 +6994,21 @@ function FamilyPage({ profile }: { profile: ProfileT }) {
                   <p className="font-display font-bold text-[var(--text)]">{mem.full_name}</p>
                   <p className="text-sm text-[var(--dim)]">
                     {mem.relationship}, born {mem.date_of_birth}
+                    {ageOn(mem.date_of_birth, new Date().toISOString().slice(0, 10)) !== null
+                      ? `, age ${ageOn(mem.date_of_birth, new Date().toISOString().slice(0, 10))}`
+                      : ""}
                     {mem.national_id ? `, national ID ${mem.national_id}` : ", no national ID recorded"}
                   </p>
+                  <p className="mt-1 text-sm font-semibold text-[var(--text)]">
+                    {mem.consent
+                      ? "Consent on file. You can apply for them from your account."
+                      : "No consent on file. PortaGov will not apply for them until consent is recorded."}
+                  </p>
+                  {mem.consent ? (
+                    <a href="#/" className="mt-1 inline-block text-sm font-semibold underline">
+                      Start an application for {mem.full_name}
+                    </a>
+                  ) : null}
                 </div>
                 <GhostButton onClick={() => remove.mutate(mem.id)} disabled={remove.isPending}>
                   Remove
@@ -7015,8 +7030,14 @@ function FamilyPage({ profile }: { profile: ProfileT }) {
           onSubmit={(e: FormEvent) => {
             e.preventDefault();
             setError("");
-            if (fullName.trim().length < 2 || !dob) {
-              setError("Add the person's full name and date of birth.");
+            const problem = validateFamilyMember({
+              fullName,
+              dateOfBirth: dob,
+              consent,
+              todayIso: new Date().toISOString().slice(0, 10),
+            });
+            if (problem) {
+              setError(problem);
               return;
             }
             add.mutate();
@@ -7037,6 +7058,7 @@ function FamilyPage({ profile }: { profile: ProfileT }) {
                 <option>Spouse</option>
                 <option>Parent</option>
                 <option>Sibling</option>
+                <option>Dependant</option>
                 <option>Other relative</option>
               </select>
             </div>
@@ -7058,9 +7080,11 @@ function FamilyPage({ profile }: { profile: ProfileT }) {
             <label className="flex min-h-9 items-start gap-2 text-sm text-[var(--text)]">
               <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4" />
               <span>
-                This person agrees to be saved in my family and to have
-                applications made for them from my account. Family
-                applications need consent, always.
+                {familyConsentWording(
+                  relationship,
+                  dob,
+                  new Date().toISOString().slice(0, 10),
+                )}
               </span>
             </label>
             <PrimaryButton type="submit" disabled={add.isPending}>
@@ -7704,7 +7728,7 @@ function ConsoleAnnouncementsPanel() {
           rows.map((a: AnnouncementT) => (
             <div key={a.id} className="rounded-lg bg-[var(--surface-alt)] p-3">
               <p className="text-sm font-bold text-[var(--text)]">
-                {a.title}{" "}
+                {plainCopy(a.title)}{" "}
                 <span className="font-semibold text-[var(--dim)]">
                   {a.ministry}, {fmtDate(a.created_at)}
                 </span>
@@ -7714,7 +7738,7 @@ function ConsoleAnnouncementsPanel() {
                   </span>
                 ) : null}
               </p>
-              <p className="mt-1 text-sm text-[var(--dim)]">{a.body}</p>
+              <p className="mt-1 text-sm text-[var(--dim)]">{plainCopy(a.body)}</p>
               <div className="mt-2">
                 <GhostButton
                   disabled={remove.isPending}
@@ -14254,10 +14278,10 @@ function EmergencyBanner() {
     <div role="alert" className="text-white" style={{ backgroundColor: "#b91c1c" }}>
       <div className="mx-auto max-w-6xl px-4 py-3">
         <p className="font-display font-extrabold uppercase tracking-wide">
-          Emergency notice: {first.title}
+          Emergency notice: {plainCopy(first.title)}
         </p>
         <p className="text-sm text-white/90">
-          {first.body} ({first.ministry}, {fmtDate(first.created_at)})
+          {plainCopy(first.body)} ({first.ministry}, {fmtDate(first.created_at)})
         </p>
       </div>
     </div>
@@ -14577,6 +14601,8 @@ function NeighbourMode() {
   const [error, setError] = useState("");
   const [serviceId, setServiceId] = useState(SERVICES[0]?.id ?? "");
   const [done, setDone] = useState("");
+  const [receipt, setReceipt] = useState("");
+  const [copied, setCopied] = useState(false);
   const verify = useMutation({
     mutationFn: async () =>
       await api.verifyAgentConsent({ phone: phone.trim(), code: code.trim() }),
@@ -14624,8 +14650,18 @@ function NeighbourMode() {
       });
     },
     onSuccess: (r) => {
+      const service = serviceById(serviceId);
       setDone(
         `Filed for ${citizen?.name}. Tracking number ${r.application.reference}. The citizen was notified that you helped, with your name on it. They complete documents and payment under the same tracking number.`,
+      );
+      setReceipt(
+        neighbourReceiptText({
+          citizenName: citizen?.name ?? "",
+          helperName: agentName.trim(),
+          serviceName: service?.name ?? serviceId,
+          reference: r.application.reference,
+          feeUsd: service ? serviceDetails(service.id).feeUsd : 0,
+        }),
       );
       void queryClient.invalidateQueries({ queryKey: ["all-apps"] });
     },
@@ -14651,6 +14687,14 @@ function NeighbourMode() {
           onSubmit={(e: FormEvent) => {
             e.preventDefault();
             setError("");
+            if (agentName.trim().length < 2) {
+              setError("Write your name first. The helper name is recorded, so the citizen always knows who helped.");
+              return;
+            }
+            if (!/^\d{6}$/.test(code.trim())) {
+              setError("The consent code is 6 numbers. Ask the citizen to read the fresh code from My account.");
+              return;
+            }
             verify.mutate();
           }}
         >
@@ -14688,6 +14732,11 @@ function NeighbourMode() {
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
               </select>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Service fee ${serviceDetails(serviceId).feeUsd} USD. The
+                citizen pays PortaGov directly. A helper never collects the
+                fee in cash.
+              </p>
             </div>
             <PrimaryButton onClick={() => submit.mutate()} disabled={submit.isPending}>
               Start their application
@@ -14697,6 +14746,29 @@ function NeighbourMode() {
             <p className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
               {done}
             </p>
+          ) : null}
+          {receipt ? (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-4">
+              <h3 className="font-display font-bold text-[var(--text)]">Receipt for this help</h3>
+              <pre className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">{receipt}</pre>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <GhostButton
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(receipt).then(
+                      () => setCopied(true),
+                      () => setCopied(false),
+                    );
+                  }}
+                >
+                  {copied ? "Receipt copied" : "Copy receipt"}
+                </GhostButton>
+                <GhostButton onClick={() => window.print()}>Print receipt</GhostButton>
+              </div>
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                Give this receipt to the citizen. It carries the tracking
+                number and your name as the helper.
+              </p>
+            </div>
           ) : null}
         </div>
       )}
@@ -14711,9 +14783,18 @@ function NeighbourMode() {
 
 function ConsentCodeMaker({ profile }: { profile: ProfileT }) {
   const [code, setCode] = useState("");
+  const [error, setError] = useState("");
   const make = useMutation({
     mutationFn: async () => await api.createConsentCode({ profileId: profile.id }),
-    onSuccess: () => setCode(""),
+    onSuccess: (r) => {
+      setError("");
+      setCode(r.demo_code || "");
+      if (!r.demo_code) {
+        setError("Your code was made but could not be shown here. Make a fresh code, or check your messages from PortaGov.");
+      }
+    },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "The code could not be made. Try again."),
   });
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -14724,17 +14805,20 @@ function ConsentCodeMaker({ profile }: { profile: ProfileT }) {
         If an agent, a family member, or a trusted person will apply for
         you, make a one-time consent code and read it to them. They can only
         help with this code, their name is recorded, and you are told what
-        they filed. ; on the live
-        network it also arrives by SMS.
+        they filed. The code works once and then expires, so only read it
+        to the person you trust to help you.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <PrimaryButton onClick={() => make.mutate()} disabled={make.isPending}>
           Make my consent code
         </PrimaryButton>
         {code ? (
-          <p className="font-display text-2xl font-extrabold tracking-widest text-[var(--text)]">
+          <p className="font-display text-2xl font-extrabold tracking-widest text-[var(--text)]" aria-label={`Your consent code is ${code.split("").join(" ")}`}>
             {code}
           </p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-sm font-semibold text-[var(--warn)]">{error}</p>
         ) : null}
       </div>
     </div>
@@ -15700,6 +15784,7 @@ function PhotoFixTool({ profile }: { profile: ProfileT }) {
   );
   const [replaceId, setReplaceId] = useState(0);
   const [quality, setQuality] = useState("");
+  const [checks, setChecks] = useState<PhotoCheck[]>([]);
 
   const draw = () => {
     const canvas = canvasRef.current;
@@ -15724,29 +15809,62 @@ function PhotoFixTool({ profile }: { profile: ProfileT }) {
     ctx2d.drawImage(img, x, y, w, h);
     try {
       const data = ctx2d.getImageData(0, 0, CROP_WIDTH, CROP_HEIGHT).data;
+      const greyAt = (x: number, y: number) => {
+        const i = (y * CROP_WIDTH + x) * 4;
+        return (
+          0.2126 * (data[i] ?? 0) +
+          0.7152 * (data[i + 1] ?? 0) +
+          0.0722 * (data[i + 2] ?? 0)
+        );
+      };
       let total = 0;
       let count = 0;
-      for (let i = 0; i < data.length; i += 40) {
-        const r = data[i] ?? 0;
-        const g = data[i + 1] ?? 0;
-        const b = data[i + 2] ?? 0;
-        total += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        count += 1;
+      let gradient = 0;
+      let gradientCount = 0;
+      for (let y = 0; y < CROP_HEIGHT; y += 4) {
+        for (let x = 0; x < CROP_WIDTH; x += 4) {
+          total += greyAt(x, y);
+          count += 1;
+          if (x + 4 < CROP_WIDTH) {
+            gradient += Math.abs(greyAt(x + 4, y) - greyAt(x, y));
+            gradientCount += 1;
+          }
+        }
       }
       const avg = count > 0 ? total / count : 128;
-      if (avg < 55) {
-        setQuality(
-          "Quality check: this photo looks too dark. Take it again in good light, facing a window, before an officer ever sees it. A dark photo can delay your passport.",
-        );
-      } else if (avg > 245) {
-        setQuality(
-          "Quality check: this photo looks washed out, too bright. Take it again away from strong light behind you.",
-        );
-      } else {
-        setQuality("Quality check: the light in this photo looks good.");
+      /* Background is read from the top corners, where a passport
+         photo should be plain wall, never the face. */
+      const corners: number[] = [];
+      for (let y = 0; y < 90; y += 6) {
+        for (let x = 0; x < 110; x += 6) corners.push(greyAt(x, y));
+        for (let x = CROP_WIDTH - 110; x < CROP_WIDTH; x += 6) {
+          corners.push(greyAt(x, y));
+        }
       }
+      const bgAvg =
+        corners.reduce((a, b) => a + b, 0) / Math.max(1, corners.length);
+      const bgSpread =
+        corners.length > 0
+          ? Math.max(...corners) - Math.min(...corners)
+          : 255;
+      const next = assessPassportPhoto({
+        sourceWidth: img.naturalWidth,
+        sourceHeight: img.naturalHeight,
+        brightness: avg,
+        backgroundBrightness: bgAvg,
+        backgroundSpread: bgSpread,
+        sharpness: gradientCount > 0 ? gradient / gradientCount : 0,
+      });
+      setChecks(next);
+      const firstProblem = next.find((c) => c.state === "check");
+      setQuality(
+        firstProblem
+          ? `Quality check: ${firstProblem.message}`
+          : "Quality check: light, background, sharpness and size all look good. The officer still makes the final decision.",
+      );
     } catch {
       setQuality("");
+      setChecks([]);
     }
   };
   useEffect(draw, [src, scale, offX, offY]);
@@ -15795,7 +15913,7 @@ function PhotoFixTool({ profile }: { profile: ProfileT }) {
   return (
     <div id="photo-fix" className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
-        Photo crop and fix tool
+        Passport photo studio
       </h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Fix a passport photo right here, no other app needed. Choose the
@@ -15851,7 +15969,9 @@ function PhotoFixTool({ profile }: { profile: ProfileT }) {
             </div>
             <p className="mt-2 text-sm text-[var(--dim)]">
               Preview: this is exactly the photo that will be saved,{" "}
-              {CROP_WIDTH} by {CROP_HEIGHT} pixels, portrait.
+              {CROP_WIDTH} by {CROP_HEIGHT} pixels, portrait. Keep your
+              whole face inside the oval, eyes level, chin above the lower
+              line, with plain wall showing around your head.
             </p>
           </div>
           <div className="space-y-3">
@@ -15894,6 +16014,19 @@ function PhotoFixTool({ profile }: { profile: ProfileT }) {
               <p className="rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
                 {quality}
               </p>
+            ) : null}
+            {checks.length > 0 ? (
+              <ul className="space-y-2" aria-label="Passport photo checks">
+                {checks.map((c) => (
+                  <li
+                    key={c.label}
+                    className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]"
+                  >
+                    <strong>{c.label}: {c.state === "good" ? "good" : "check this"}</strong>
+                    <span className="block text-[var(--dim)]">{c.message}</span>
+                  </li>
+                ))}
+              </ul>
             ) : null}
             {saved ? (
               <p role="status" className="text-sm font-semibold text-[var(--text)]">{saved}</p>
