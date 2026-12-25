@@ -39,6 +39,7 @@ import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText,
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
 import { USSD_MENU, assistantApprovedAnswer, smsPreview, ussdReply, type UssdChoice } from "./citizenChannels";
 import { caseChecklist, caseCounty, filterQueue, fourEyesCheck, fourEyesNote, isUrgentCase, queueSummary, riskFlags, sensitiveReasons, sortQueue, validateCaseDecision, EMPTY_QUEUE_FILTER, type QueueFilter } from "./institutionDesk";
+import { AUDIT_KINDS, auditKind, auditKindLabel, auditTrailSummary, embassyCases, embassyCountrySummaries, filterAuditTrail, officerPerformance, type AuditKind } from "./institutionPeople";
 import { correctionRequestDraft, dailyInstitutionSummary, FAILED_PICKUP_REASONS, failedPickupMessage, failedPickupProblems, fillTemplateForCase, findPickupCase, messageSecretProblems, parsePickupAttempts, pickupCheckProblems, pickupCompletionNote, READY_STATUS, type CollectorKind, type PickupAttempt } from "./institutionOperations";
 import { canBookDiarySlot, citizenFeeHistory, currentFeeUsd, decideFeeChange, diaryConfigProblems, diaryDay, emptyStudioDraft, officeKind, parseDiaryConfigs, parseFeeEntries, parseStudioDrafts, proposeFeeChange, reviseStudioDraft, studioPreviewLines, studioReadiness, studioTransition, type DiaryAppointment, type DiaryConfig, type FeeEntry, type StudioAction, type StudioDraft, type StudioFormField } from "./institutionStudio";
 import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
@@ -7979,7 +7980,7 @@ function InstitutionPage() {
           Embassy space: diaspora applications and embassy updates
         </summary>
         <div className="border-t border-[var(--border)] p-4">
-          <EmbassyDesk />
+          <EmbassyDesk institution={session.institution || (ministry !== "All institutions" ? ministry : undefined)} />
         </div>
       </details>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
@@ -8018,6 +8019,22 @@ function InstitutionPage() {
             <div className="space-y-5 border-t border-[var(--border)] p-4">
               <InstitutionServiceStudio institution={ministry} officerName={session.name} />
               <InstitutionServicesEditor institution={ministry} officerName={session.name} />
+            </div>
+          </details>
+          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <summary className="cursor-pointer p-4 font-display font-bold text-[var(--text)]">
+              Officer performance with fairness guard
+            </summary>
+            <div className="border-t border-[var(--border)] p-4">
+              <OfficerPerformancePanel institution={ministry} />
+            </div>
+          </details>
+          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <summary className="cursor-pointer p-4 font-display font-bold text-[var(--text)]">
+              Institution audit trail
+            </summary>
+            <div className="border-t border-[var(--border)] p-4">
+              <AuditPanel institution={ministry} />
             </div>
           </details>
           <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
@@ -13204,6 +13221,20 @@ function SecurityPanel({
 type EmbassyUpdateT =
   ApiResponse<typeof api, "listEmbassyUpdates">["updates"][number];
 
+/** An embassy update is read by the citizen, so it carries the
+    same secret guard as every institution message: no pickup or
+    proxy code in any separator form, no password, PIN or one time
+    code. Telling the citizen to bring their pickup code stays
+    allowed. */
+function embassyUpdateProblems(body: string, app: ApplicationT): string[] {
+  const problems: string[] = [];
+  if (body.trim().length < 3) {
+    problems.push("Write the update in plain words first, then post it.");
+  }
+  problems.push(...messageSecretProblems(body, app));
+  return problems;
+}
+
 function EmbassyThread({ app }: { app: ApplicationT }) {
   const queryClient = useQueryClient();
   const updates = useQuery({
@@ -13211,18 +13242,21 @@ function EmbassyThread({ app }: { app: ApplicationT }) {
     queryFn: () => api.listEmbassyUpdates({ applicationId: app.id }),
   });
   const [body, setBody] = useState("");
-  const [sender, setSender] = useState<"Institution" | "Embassy">("Institution");
+  const [formError, setFormError] = useState("");
   const post = useMutation({
     mutationFn: async () =>
       await api.postEmbassyUpdate({
         applicationId: app.id,
-        sender,
-        body,
+        sender: "Institution",
+        body: body.trim(),
       }),
     onSuccess: () => {
       setBody("");
+      setFormError("");
       void queryClient.invalidateQueries({ queryKey: ["embassy-updates"] });
     },
+    onError: (e: unknown) =>
+      setFormError(e instanceof Error ? e.message : "The embassy update could not be posted. Try again."),
   });
   return (
     <div className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3">
@@ -13241,7 +13275,13 @@ function EmbassyThread({ app }: { app: ApplicationT }) {
             <span className="text-[var(--dim)]">{fmtDateTime(u.created_at)}</span>
           </p>
         ))}
-        {(updates.data?.updates ?? []).length === 0 ? (
+        {!updates.isSuccess ? (
+          <p role="alert" className="text-sm font-semibold text-[var(--warn)]">
+            {updates.isError
+              ? "Embassy updates could not be loaded, so this thread is not claimed to be empty."
+              : "Loading embassy updates."}
+          </p>
+        ) : (updates.data?.updates ?? []).length === 0 ? (
           <p className="text-sm text-[var(--dim)]">No embassy updates yet.</p>
         ) : null}
       </div>
@@ -13249,18 +13289,16 @@ function EmbassyThread({ app }: { app: ApplicationT }) {
         className="mt-2 flex flex-wrap gap-2"
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
-          if (body.trim().length >= 3) post.mutate();
+          const problems = embassyUpdateProblems(body, app);
+          if (problems.length > 0) {
+            setFormError(problems[0] ?? "Check the update, then post it.");
+            return;
+          }
+          setFormError("");
+          post.mutate();
         }}
       >
-        <select
-          aria-label="Posting as"
-          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-sm"
-          value={sender}
-          onChange={(e) => setSender(e.target.value === "Embassy" ? "Embassy" : "Institution")}
-        >
-          <option value="Institution">As the institution</option>
-          <option value="Embassy">As the embassy</option>
-        </select>
+        <span className="self-center text-sm font-semibold text-[var(--dim)]">Posting as the institution. Embassy staff post from their own embassy account, never through this desk.</span>
         <input
           aria-label="Embassy space update"
           {...FIELDS.postEmbassyUpdate.body}
@@ -13273,6 +13311,11 @@ function EmbassyThread({ app }: { app: ApplicationT }) {
           Post update
         </PrimaryButton>
       </form>
+      {formError ? (
+        <p role="alert" className="mt-2 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {formError}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -13281,17 +13324,19 @@ function EmbassyDesk({ institution }: { institution?: string } = {}) {
   const apps = useQuery({
     queryKey: ["diaspora-apps"],
     queryFn: () => api.listDiasporaApplications({ limit: 100 }),
+    enabled: Boolean(institution?.trim()),
   });
   const [country, setCountry] = useState("All countries");
-  const all = (apps.data?.applications ?? []).filter(
-    (a: ApplicationT) => !institution || a.institution === institution,
-  );
+  const all = embassyCases(apps.data?.applications ?? [], institution ?? "", "All countries") as ApplicationT[];
   const countries = [
     ...new Set(all.map((a: ApplicationT) => a.diaspora_country).filter(Boolean)),
-  ];
-  const filtered = all.filter(
-    (a: ApplicationT) =>
-      country === "All countries" || a.diaspora_country === country,
+  ].sort();
+  const filtered = embassyCases(apps.data?.applications ?? [], institution ?? "", country) as ApplicationT[];
+  const summaries = embassyCountrySummaries(
+    apps.data?.applications ?? [],
+    institution ?? "",
+    Date.now(),
+    apps.isSuccess,
   );
   return (
     <div className="mt-10">
@@ -13308,9 +13353,40 @@ function EmbassyDesk({ institution }: { institution?: string } = {}) {
           ))}
         </select>
       </div>
+      {summaries && summaries.length > 0 ? (
+        <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {summaries.map((row) => {
+            const guide = EMBASSY_DIRECTORY.find((e) => e.country === row.country);
+            return (
+              <div key={row.country} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+                <p className="font-display font-bold text-[var(--text)]">{row.country}</p>
+                <p className="mt-1 text-[var(--dim)]">
+                  {row.total} diaspora {row.total === 1 ? "case" : "cases"}: {row.waiting} waiting, {row.ready} ready, {row.completed} completed, {row.embassyCollection} for embassy collection.
+                  {row.oldestWaitingDays !== null ? ` Oldest waiting ${row.oldestWaitingDays} ${row.oldestWaitingDays === 1 ? "day" : "days"}.` : ""}
+                </p>
+                <p className="mt-1 text-[var(--dim)]">
+                  {guide
+                    ? `Local hours guide: ${guide.hours}. The embassy confirms the exact collection time in the application.`
+                    : "No directory hours guide for this country yet. The embassy confirms collection times in the application."}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       <div className="space-y-3">
-        {apps.isPending ? (
-          <p className="text-[var(--dim)]">Loading diaspora applications...</p>
+        {!institution?.trim() ? (
+          <p role="alert" className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm font-semibold text-[var(--warn)]">
+            Choose an institution first. No embassy case list is shown
+            until the institution is known, so one institution never
+            sees another institution diaspora cases here.
+          </p>
+        ) : !apps.isSuccess ? (
+          <p role="alert" className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm font-semibold text-[var(--warn)]">
+            {apps.isError
+              ? "Diaspora applications could not be loaded, so no embassy case list is claimed here."
+              : "Loading diaspora applications. The embassy space is shown once the real cases have loaded."}
+          </p>
         ) : filtered.length > 0 ? (
           filtered.map((a: ApplicationT) => (
             <div key={a.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -16054,36 +16130,158 @@ function FraudPanel() {
   );
 }
 
+/* ---------- item 30: officer performance with fairness guard ---------- */
+
+/** Speed and quality together, counted only from the audit entries
+    and released cases loaded on this desk. Name order always, no
+    ranking and no score: this view balances workload and finds
+    who needs support, it never punishes an officer by raw count
+    alone. Until both feeds load, no performance is claimed. */
+function OfficerPerformancePanel({ institution }: { institution: string }) {
+  const apps = useQuery({
+    queryKey: ["institution-apps"],
+    queryFn: () => api.listInstitutionApplications({ limit: 100 }),
+    refetchInterval: LIVE_POLL_MS,
+  });
+  const audit = useQuery({
+    queryKey: ["audit-log", institution],
+    queryFn: () => api.listAuditLog({ scope: "institution", institution, limit: 100 }),
+    refetchInterval: LIVE_POLL_MS,
+  });
+  const rows = officerPerformance(
+    apps.data?.applications ?? [],
+    audit.data?.entries ?? [],
+    institution,
+    Date.now(),
+    apps.isSuccess && audit.isSuccess,
+  );
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Officer performance with fairness guard
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Speed and quality together for {institution}, in name order, never
+        ranked and never scored. Waiting work sits beside finished work, so
+        a hard queue is not read as a slow officer. Counted from the audit
+        entries and released cases loaded on this desk, up to 100 of each.
+      </p>
+      {!rows ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {apps.isError || audit.isError
+            ? "Officer performance could not be loaded, so no officer is judged from missing numbers."
+            : "Loading officer performance. It is shown once the real cases and audit trail have loaded."}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">
+          No officer actions recorded for {institution} in the loaded audit
+          trail yet, so there is no performance to show.
+        </p>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {rows.map((row) => (
+            <div key={row.officer} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+              <p className="font-bold">{row.officer}</p>
+              <p className="mt-1 text-[var(--dim)]">
+                {row.casesTouched} {row.casesTouched === 1 ? "case" : "cases"} touched, {row.decisions} decisions
+                ({row.approved} approved, {row.corrections} correction requests, {row.rejected} rejected, {row.completed} completed).
+                {row.correctionShare !== null ? ` Corrections are ${row.correctionShare}% of decisions.` : ""}
+                {row.medianDaysToComplete !== null ? ` Median time to complete ${row.medianDaysToComplete} days.` : " No completed case with a loaded start date yet, so no speed is claimed."}
+                {" "}Waiting now: {row.waitingNow}{row.urgentWaiting > 0 ? `, ${row.urgentWaiting} urgent` : ""}.
+                {row.smallSample ? " Too few decisions yet to judge fairly." : ""}
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- item 32: institution audit trail ---------- */
+
 function AuditPanel({ institution }: { institution?: string }) {
   const audit = useQuery({
-    queryKey: ["audit", institution ?? "all"],
-    queryFn: () => api.listAuditLog({ institution: institution ?? "", limit: 50 }),
+    queryKey: ["audit", institution ?? "platform-all"],
+    queryFn: () =>
+      api.listAuditLog({
+        scope: institution ? "institution" : "platform",
+        institution: institution ?? "",
+        limit: 100,
+      }),
   });
-  const entries = audit.data?.entries ?? [];
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<AuditKind | "all">("all");
+  const entries = filterAuditTrail(
+    audit.data?.entries ?? [],
+    institution ?? null,
+    query,
+    kind,
+  );
+  const summary = auditTrailSummary(
+    audit.data?.entries ?? [],
+    institution ?? null,
+    audit.isSuccess,
+  );
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
         Audit trail: who did what, when
       </h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        Every status change by an officer carries the officer's name. If a
-        citizen asks what happened to their application, this trail answers.
+        Who viewed, changed, approved, exported or printed each case
+        {institution ? ` at ${institution}` : ""}. If a citizen asks what
+        happened to their application, this trail answers. It shows the
+        latest 100 entries the feed returns, newest first.
       </p>
-      <ul className="mt-3 space-y-2">
-        {entries.map((e) => (
-          <li key={e.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
-            <strong>{e.actor}</strong> at {e.institution}: {e.action}
-            {e.application_ref ? ` on ${e.application_ref}` : ""},{" "}
-            {fmtDateTime(e.created_at)}
-          </li>
-        ))}
-        {entries.length === 0 ? (
-          <li className="text-sm text-[var(--dim)]">
-            No officer actions recorded yet. Actions appear here as officers
-            work, with their names from the desk sign-in.
-          </li>
-        ) : null}
-      </ul>
+      {summary ? (
+        <p className="mt-2 text-sm font-semibold text-[var(--text)]">
+          {summary.total} {summary.total === 1 ? "entry" : "entries"} by {summary.officers}{" "}
+          {summary.officers === 1 ? "officer" : "officers"} across {summary.cases}{" "}
+          {summary.cases === 1 ? "case" : "cases"} in the loaded trail.
+        </p>
+      ) : null}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <FieldLabel htmlFor={`audit-search-${institution ?? "all"}`}>Search officer, action or reference</FieldLabel>
+          <input id={`audit-search-${institution ?? "all"}`} className={inputCls} value={query}
+            onChange={(e) => setQuery(e.target.value)} placeholder="Officer name or PG-2026-00001" />
+        </div>
+        <div>
+          <FieldLabel htmlFor={`audit-kind-${institution ?? "all"}`}>Action kind</FieldLabel>
+          <select id={`audit-kind-${institution ?? "all"}`} className={inputCls} value={kind}
+            onChange={(e) => setKind(e.target.value as AuditKind | "all")}>
+            {AUDIT_KINDS.map((k) => (
+              <option key={k.kind} value={k.kind}>{k.label}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {!audit.isSuccess ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {audit.isError
+            ? "The audit trail could not be loaded, so no trail is claimed here. Nothing is shown as empty when the feed failed."
+            : "Loading the audit trail. It is shown once the real entries have loaded."}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {entries.map((e) => (
+            <li key={e.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+              <strong>{e.actor}</strong> at {e.institution}: {e.action}
+              {e.application_ref ? ` on ${e.application_ref}` : ""},{" "}
+              {fmtDateTime(e.created_at)}{" "}
+              <Chip tone="gold">{auditKindLabel(auditKind(e.action))}</Chip>
+            </li>
+          ))}
+          {entries.length === 0 ? (
+            <li className="text-sm text-[var(--dim)]">
+              {query.trim() || kind !== "all"
+                ? "No loaded audit entries match this search. Clear the search to see the whole loaded trail."
+                : "No officer actions recorded yet. Actions appear here as officers work, with their names from the desk sign-in."}
+            </li>
+          ) : null}
+        </ul>
+      )}
     </div>
   );
 }
@@ -16249,7 +16447,7 @@ function OfficerWorkList({ institution }: { institution: string }) {
   });
   const audit = useQuery({
     queryKey: ["audit-log", institution],
-    queryFn: () => api.listAuditLog({ institution, limit: 100 }),
+    queryFn: () => api.listAuditLog({ scope: "institution", institution, limit: 100 }),
     refetchInterval: LIVE_POLL_MS,
   });
   const today = new Date().toISOString().slice(0, 10);
@@ -19298,6 +19496,7 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
         {tab === "reports" ? (
           <div className="mt-4 space-y-5">
             <InstitutionDailySummary institution={ministry.name} />
+            <OfficerPerformancePanel institution={ministry.name} />
             <InstitutionReports institution={ministry.name} />
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
               <h2 className="font-display text-lg font-bold text-[var(--text)]">
