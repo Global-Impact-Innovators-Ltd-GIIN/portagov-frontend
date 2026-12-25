@@ -39,6 +39,7 @@ import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText,
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
 import { USSD_MENU, assistantApprovedAnswer, smsPreview, ussdReply, type UssdChoice } from "./citizenChannels";
 import { caseChecklist, caseCounty, filterQueue, fourEyesCheck, fourEyesNote, isUrgentCase, queueSummary, riskFlags, sensitiveReasons, sortQueue, validateCaseDecision, EMPTY_QUEUE_FILTER, type QueueFilter } from "./institutionDesk";
+import { canBookDiarySlot, citizenFeeHistory, currentFeeUsd, decideFeeChange, diaryConfigProblems, diaryDay, emptyStudioDraft, officeKind, parseDiaryConfigs, parseFeeEntries, parseStudioDrafts, proposeFeeChange, reviseStudioDraft, studioPreviewLines, studioReadiness, studioTransition, type DiaryAppointment, type DiaryConfig, type FeeEntry, type StudioAction, type StudioDraft, type StudioFormField } from "./institutionStudio";
 import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
@@ -7992,6 +7993,23 @@ function InstitutionPage() {
         <div className="mt-5 space-y-5">
           <OfficerWorkList institution={ministry} />
           <InstitutionDailySummary institution={ministry} />
+          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <summary className="cursor-pointer p-4 font-display font-bold text-[var(--text)]">
+              Service studio and fee history
+            </summary>
+            <div className="space-y-5 border-t border-[var(--border)] p-4">
+              <InstitutionServiceStudio institution={ministry} officerName={session.name} />
+              <InstitutionServicesEditor institution={ministry} officerName={session.name} />
+            </div>
+          </details>
+          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <summary className="cursor-pointer p-4 font-display font-bold text-[var(--text)]">
+              Appointment diary
+            </summary>
+            <div className="border-t border-[var(--border)] p-4">
+              <AppointmentDiary institution={ministry} />
+            </div>
+          </details>
         </div>
       ) : null}
       <div className="mt-5 space-y-3">
@@ -12365,7 +12383,7 @@ function ConsoleServicesPanel() {
   const ministry = MINISTRIES.find((m) => m.id === ministryId);
   return (
     <div className="mt-6 space-y-5">
-      <SectionTitle sub="Every service, its catalogue fee, and its promised time. An institution can set its own fee and time in its own portal, and that replaces the catalogue fee for its citizens.">
+      <SectionTitle sub="Every service, its catalogue fee, and its promised time. An institution proposes fee changes in its portal; a change counts only after PortaGov approval is recorded on that device with the attestation ticked and its start date arrives.">
         Services and fees
       </SectionTitle>
       <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -12373,8 +12391,9 @@ function ConsoleServicesPanel() {
           Set a fee and time
         </h2>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Pick an institution to set its fee and time for each of its
-          services. The change applies to that institution only.
+          Pick an institution to propose a fee change and set its time
+          for each of its services. Citizens still pay the current fee
+          until PortaGov approves a change and its start date arrives.
         </p>
         <div className="mt-3 max-w-md">
           <FieldLabel htmlFor="console-service-ministry">Institution</FieldLabel>
@@ -15667,24 +15686,67 @@ function ServiceJourney({ service }: { service: Service }) {
 
 function PriceHistory({ service }: { service: Service }) {
   const d = serviceDetails(service.id);
+  const institution = ministryById(service.ministryId).name;
+  /* The real current fee source: the fee this institution has set in
+     its PortaGov portal where one is set, otherwise the catalogue
+     fee. Until that list has loaded successfully, no fee is claimed
+     as the fee you pay today. */
+  const settings = useQuery({
+    queryKey: ["inst-services", institution],
+    queryFn: () => api.listInstitutionServices({ institution }),
+  });
+  const entries = parseFeeEntries(storage.get("portagov-fee-history"));
+  const portalFee = settings.data?.settings.find(
+    (row) => row.service_id === service.id && row.institution === institution,
+  )?.fee_usd;
+  const baseFeeUsd = portalFee ?? d.feeUsd;
+  const lines = settings.isSuccess
+    ? citizenFeeHistory(
+        entries,
+        institution,
+        service.id,
+        service.name,
+        baseFeeUsd,
+        new Date().toISOString().slice(0, 10),
+        portalFee !== null && portalFee !== undefined ? "portal" : "catalogue",
+      )
+    : [];
   return (
     <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
-        Fee and its history
+        Fee and price history
       </h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        The fee on PortaGov for this service is <strong className="text-[var(--text)]">${d.feeUsd}</strong>.
-        Fees live in the PortaGov catalogue, and an institution can set its
-        own fee in its portal; when a fee changes, the change, its date, and
-        its reason are recorded here, in public.
+        The fee you pay today comes from the fee {institution} has set
+        in its PortaGov portal, or the PortaGov catalogue fee where the
+        institution has set none. Fee change records kept on this
+        device are shown here for this institution only; records an
+        officer keeps on another device are not visible here yet,
+        because there is no backend endpoint for fee approval yet. A
+        proposed change that PortaGov has not approved is never the
+        fee you pay.
       </p>
-      <ul className="mt-2 space-y-1 text-sm text-[var(--dim)]">
-        <li>
-          <strong className="text-[var(--text)]">${d.feeUsd}</strong>, set when
-          PortaGov opened its catalogue. Reason: the opening catalogue fee
-          for {service.name}.
-        </li>
-      </ul>
+      {!settings.isSuccess ? (
+        <p role="status" className="mt-2 text-sm font-semibold text-[var(--text)]">
+          {settings.isError
+            ? "The current fee could not be loaded, so the fee you pay today is not claimed here. Check again before you pay."
+            : "Loading the current fee for this service. The fee you pay today is shown once it has loaded, before you pay."}
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-2 text-sm text-[var(--dim)]">
+          {lines.map((line) => (
+            <li key={`${line.label}-${line.detail}`}>
+              <strong className="text-[var(--text)]">{line.label}.</strong>{" "}
+              {line.detail}
+            </li>
+          ))}
+          <li>
+            <strong className="text-[var(--text)]">${d.feeUsd}</strong>, set when
+            PortaGov opened its catalogue. Reason: the opening catalogue fee
+            for {service.name}.
+          </li>
+        </ul>
+      )}
     </div>
   );
 }
@@ -17707,7 +17769,601 @@ function BizPortalPage({
 
 /* ---------- institution personal portal (own branding, services, inbox, calendar, payments, reports) ---------- */
 
-function InstitutionServicesEditor({ institution }: { institution: string }) {
+/* ---------- institution items 24 to 26 ----------
+   Service studio, fee and price history, appointment diary. There is
+   no backend endpoint yet for studio publishing, fee approval or
+   diary capacity, so these records are kept on this device only and
+   the screens say so. The guards hold in logic either way: publish
+   needs recorded PortaGov approval, an unapproved fee change is never
+   the current fee, and a diary slot never takes more people than its
+   capacity. */
+
+const STUDIO_DRAFTS_KEY = "portagov-studio-drafts";
+const FEE_HISTORY_KEY = "portagov-fee-history";
+const DIARY_CONFIGS_KEY = "portagov-diary-configs";
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function InstitutionServiceStudio({
+  institution,
+  officerName,
+}: {
+  institution: string;
+  officerName: string;
+}) {
+  const [drafts, setDrafts] = useState<StudioDraft[]>(() =>
+    parseStudioDrafts(storage.get(STUDIO_DRAFTS_KEY)),
+  );
+  const [editingId, setEditingId] = useState("");
+  const [name, setName] = useState("");
+  const [blurb, setBlurb] = useState("");
+  const [fee, setFee] = useState("0");
+  const [time, setTime] = useState("");
+  const [requirementsText, setRequirementsText] = useState("");
+  const [fieldsText, setFieldsText] = useState("");
+  const [approver, setApprover] = useState("");
+  const [returnReason, setReturnReason] = useState("");
+  const [previewConfirmed, setPreviewConfirmed] = useState(false);
+  const [attested, setAttested] = useState(false);
+  const [sandboxAnswers, setSandboxAnswers] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  const mine = drafts.filter((d) => d.institution === institution);
+  const persist = (next: StudioDraft[]) => {
+    setDrafts(next);
+    storage.set(STUDIO_DRAFTS_KEY, JSON.stringify(next));
+  };
+  const parseFields = (text: string): StudioFormField[] =>
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const m = /^(.*?)\s*\((date|number)\)$/i.exec(line);
+        return m
+          ? { label: (m[1] ?? line).trim(), kind: (m[2] ?? "text").toLowerCase() as "date" | "number" }
+          : { label: line, kind: "text" as const };
+      });
+  const saveDraft = () => {
+    const changes = {
+      name: name.trim(),
+      blurb: blurb.trim(),
+      feeUsd: Number(fee),
+      processingTime: time.trim(),
+      requirements: requirementsText.split("\n").map((r) => r.trim()).filter(Boolean),
+      formFields: parseFields(fieldsText),
+    };
+    if (editingId) {
+      const existing = drafts.find((d) => d.id === editingId);
+      if (!existing) return;
+      const revised = reviseStudioDraft(existing, changes);
+      persist(drafts.map((d) => (d.id === editingId ? revised : d)));
+      setMessage(
+        revised.status === "Draft" && existing.status !== "Draft"
+          ? "Saved. Editing the service cleared the preview, sandbox test and any PortaGov approval, so it must be checked and approved again before publishing."
+          : "Draft saved on this device.",
+      );
+    } else {
+      const draft: StudioDraft = {
+        ...emptyStudioDraft(institution, officerName || "Institution officer"),
+        ...changes,
+        id: `studio-${Date.now()}`,
+      };
+      persist([...drafts, draft]);
+      setEditingId(draft.id);
+      setMessage("Draft saved on this device. Preview it and run the sandbox test next.");
+    }
+  };
+  const act = (draft: StudioDraft, action: StudioAction) => {
+    const answers: Record<string, string> = {};
+    for (const field of draft.formFields) {
+      answers[field.label] = sandboxAnswers[`${draft.id}:${field.label}`] ?? "";
+    }
+    const result = studioTransition(draft, action, {
+      actor: approver,
+      note: returnReason,
+      todayIso: todayIso(),
+      attested,
+      previewConfirmed,
+      sandboxAnswers: answers,
+    });
+    setMessage(result.message);
+    if (result.ok) {
+      persist(drafts.map((d) => (d.id === draft.id ? result.draft : d)));
+    }
+  };
+  const loadForEdit = (draft: StudioDraft) => {
+    setEditingId(draft.id);
+    setName(draft.name);
+    setBlurb(draft.blurb);
+    setFee(String(draft.feeUsd));
+    setTime(draft.processingTime);
+    setRequirementsText(draft.requirements.join("\n"));
+    setFieldsText(
+      draft.formFields
+        .map((f) => (f.kind === "text" ? f.label : `${f.label} (${f.kind})`))
+        .join("\n"),
+    );
+    setMessage("");
+  };
+  return (
+    <div className="rounded-xl border-2 bg-[var(--surface)] p-5" style={{ borderColor: "#0a2a5e" }}>
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Institution service studio
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Build services, fees, documents and forms here. Preview the
+        service as a citizen, run the sandbox test by filling the form
+        questions with made up details, then ask PortaGov to approve
+        it. Publish after PortaGov approval only. Studio records are
+        kept on this device only: there is no backend endpoint for
+        publishing yet, so a service published in this studio record is
+        not live for citizens until PortaGov puts it live. Recording
+        an approval here means typing the approver name and ticking
+        the attestation: a typed name is not a PortaGov sign in, and
+        the status says approval recorded on this device.
+      </p>
+      <form
+        className="mt-4 grid gap-3 sm:grid-cols-2"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          saveDraft();
+        }}
+      >
+        <div>
+          <FieldLabel htmlFor="studio-name">Service name</FieldLabel>
+          <input id="studio-name" className={inputCls} value={name}
+            onChange={(e) => setName(e.target.value)} placeholder="Community clinic card" />
+        </div>
+        <div>
+          <FieldLabel htmlFor="studio-fee">Fee in USD (0 means free)</FieldLabel>
+          <input id="studio-fee" type="number" min={0} max={1000} step={1} className={inputCls} value={fee}
+            onChange={(e) => setFee(e.target.value)} />
+        </div>
+        <div className="sm:col-span-2">
+          <FieldLabel htmlFor="studio-blurb">Short summary for citizens</FieldLabel>
+          <input id="studio-blurb" className={inputCls} value={blurb}
+            onChange={(e) => setBlurb(e.target.value)}
+            placeholder="What the service does, in plain words" />
+        </div>
+        <div>
+          <FieldLabel htmlFor="studio-time">How long it takes</FieldLabel>
+          <input id="studio-time" className={inputCls} value={time}
+            onChange={(e) => setTime(e.target.value)} placeholder="2 to 3 working days" />
+        </div>
+        <div>
+          <FieldLabel htmlFor="studio-requirements">Documents needed, one per line</FieldLabel>
+          <textarea id="studio-requirements" className={inputCls} rows={3} value={requirementsText}
+            onChange={(e) => setRequirementsText(e.target.value)}
+            placeholder={"Birth certificate or national ID"} />
+        </div>
+        <div className="sm:col-span-2">
+          <FieldLabel htmlFor="studio-fields">
+            Form questions, one per line. Add (date) or (number) after a question for a date or number answer
+          </FieldLabel>
+          <textarea id="studio-fields" className={inputCls} rows={3} value={fieldsText}
+            onChange={(e) => setFieldsText(e.target.value)}
+            placeholder={"Clinic name\nDate of birth (date)"} />
+        </div>
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <PrimaryButton type="submit">
+            {editingId ? "Save changes to this draft" : "Save draft service"}
+          </PrimaryButton>
+          {editingId ? (
+            <GhostButton
+              onClick={() => {
+                setEditingId("");
+                setName("");
+                setBlurb("");
+                setFee("0");
+                setTime("");
+                setRequirementsText("");
+                setFieldsText("");
+              }}
+            >
+              Start a new service
+            </GhostButton>
+          ) : null}
+        </div>
+      </form>
+      {message ? (
+        <p role="status" className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {message}
+        </p>
+      ) : null}
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div>
+          <FieldLabel htmlFor="studio-approver">
+            PortaGov approver name (typed here, not a PortaGov sign in)
+          </FieldLabel>
+          <input id="studio-approver" className={inputCls} value={approver}
+            onChange={(e) => setApprover(e.target.value)}
+            placeholder="The PortaGov officer who approved" />
+        </div>
+        <div>
+          <FieldLabel htmlFor="studio-return">Reason if returned for changes</FieldLabel>
+          <input id="studio-return" className={inputCls} value={returnReason}
+            onChange={(e) => setReturnReason(e.target.value)}
+            placeholder="What must change, in plain words" />
+        </div>
+      </div>
+      <div className="mt-3 space-y-2 text-sm text-[var(--text)]">
+        <label className="flex items-start gap-2 font-semibold">
+          <input type="checkbox" className="mt-0.5 h-5 w-5" checked={previewConfirmed}
+            onChange={(e) => setPreviewConfirmed(e.target.checked)} />
+          I opened the citizen preview and read it as a citizen would.
+        </label>
+        <label className="flex items-start gap-2 font-semibold">
+          <input type="checkbox" className="mt-0.5 h-5 w-5" checked={attested}
+            onChange={(e) => setAttested(e.target.checked)} />
+          I attest that the named PortaGov approver made this decision
+          outside this screen. I understand typing a name here is not a
+          PortaGov sign in and the approval is recorded on this device
+          only.
+        </label>
+      </div>
+      <div className="mt-4 space-y-3">
+        {mine.length === 0 ? (
+          <p className="text-sm text-[var(--dim)]">
+            No studio services for {institution} on this device yet.
+          </p>
+        ) : (
+          mine.map((draft) => (
+            <div key={draft.id} className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <p className="font-display font-bold text-[var(--text)]">
+                  {draft.name || "Unnamed service"}
+                </p>
+                <Chip tone="gold">{draft.status}</Chip>
+              </div>
+              <ul className="mt-2 space-y-1 text-sm text-[var(--dim)]">
+                {studioReadiness(draft).map((step) => (
+                  <li key={step.label}>
+                    <strong className="text-[var(--text)]">
+                      {step.ok ? "Done: " : "Still needed: "}
+                      {step.label}.
+                    </strong>{" "}
+                    {step.detail}
+                  </li>
+                ))}
+              </ul>
+              {draft.returnReason ? (
+                <p className="mt-2 text-sm font-semibold text-[var(--warn)]">
+                  Returned for changes: {draft.returnReason}
+                </p>
+              ) : null}
+              <details className="mt-2">
+                <summary className="cursor-pointer text-sm font-bold text-[var(--text)]">
+                  Citizen preview
+                </summary>
+                <div className="mt-2 space-y-1 rounded-lg bg-[var(--surface)] p-3 text-sm text-[var(--text)]">
+                  {studioPreviewLines(draft).map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                </div>
+              </details>
+              <div className="mt-3 rounded-lg bg-[var(--surface)] p-3">
+                <p className="text-sm font-bold text-[var(--text)]">
+                  Sandbox test: fill the form with made up details only
+                </p>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Enter a made up answer for every question, then run
+                  the test. Never enter a real citizen details here.
+                </p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {draft.formFields.map((field) => (
+                    <div key={field.label}>
+                      <FieldLabel htmlFor={`sandbox-${draft.id}-${field.label}`}>
+                        {field.label}
+                      </FieldLabel>
+                      <input
+                        id={`sandbox-${draft.id}-${field.label}`}
+                        type={field.kind === "date" ? "date" : field.kind === "number" ? "number" : "text"}
+                        className={inputCls}
+                        value={sandboxAnswers[`${draft.id}:${field.label}`] ?? ""}
+                        placeholder="Made up example only"
+                        onChange={(e) =>
+                          setSandboxAnswers((prev) => ({
+                            ...prev,
+                            [`${draft.id}:${field.label}`]: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <GhostButton onClick={() => loadForEdit(draft)}>Edit</GhostButton>
+                <GhostButton onClick={() => act(draft, "preview")}>Confirm preview checked</GhostButton>
+                <GhostButton onClick={() => act(draft, "sandbox")}>Run sandbox test with made up details</GhostButton>
+                <GhostButton onClick={() => act(draft, "requestApproval")}>
+                  Ask PortaGov approval
+                </GhostButton>
+                <GhostButton onClick={() => act(draft, "approve")}>
+                  Record PortaGov approval
+                </GhostButton>
+                <GhostButton onClick={() => act(draft, "returnForChanges")}>
+                  Return for changes
+                </GhostButton>
+                <PrimaryButton onClick={() => act(draft, "publish")}>
+                  Publish after PortaGov approval
+                </PrimaryButton>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AppointmentDiary({
+  institution,
+  appointments,
+  appointmentsLoaded,
+  appointmentsLoadError,
+}: {
+  institution: string;
+  appointments?: DiaryAppointment[];
+  appointmentsLoaded?: boolean;
+  appointmentsLoadError?: boolean;
+}) {
+  const fetched = useQuery({
+    queryKey: ["inst-appointments", institution],
+    queryFn: () => api.listInstitutionAppointments({ institution }),
+    enabled: appointments === undefined,
+  });
+  /* Fail closed: space can be checked only after the real
+     appointments list has loaded successfully, on either diary path.
+     While it loads or after it fails, an empty list must never make
+     a slot look available. */
+  const loaded =
+    appointments === undefined ? fetched.isSuccess : appointmentsLoaded === true;
+  const loadFailed =
+    appointments === undefined ? fetched.isError : appointmentsLoadError === true;
+  const appts: DiaryAppointment[] =
+    appointments ?? fetched.data?.appointments ?? [];
+  const [configs, setConfigs] = useState<DiaryConfig[]>(() =>
+    parseDiaryConfigs(storage.get(DIARY_CONFIGS_KEY)),
+  );
+  const [office, setOffice] = useState(OFFICES[0] ?? "");
+  const [date, setDate] = useState(todayIso());
+  const [capacity, setCapacity] = useState("");
+  const [holidayDate, setHolidayDate] = useState("");
+  const [holidayLabel, setHolidayLabel] = useState("");
+  const [checkSlot, setCheckSlot] = useState(TIME_SLOTS[1] ?? TIME_SLOTS[0] ?? "");
+  const [groupSize, setGroupSize] = useState("1");
+  const [message, setMessage] = useState("");
+  const config: DiaryConfig =
+    configs.find((c) => c.office === office) ?? {
+      office,
+      capacityPerSlot: null,
+      holidays: [],
+    };
+  const persist = (next: DiaryConfig[]) => {
+    setConfigs(next);
+    storage.set(DIARY_CONFIGS_KEY, JSON.stringify(next));
+  };
+  const saveConfig = (next: DiaryConfig) => {
+    const problems = diaryConfigProblems(next);
+    if (problems.length > 0) {
+      setMessage(problems.join(" "));
+      return;
+    }
+    persist([
+      ...configs.filter((c) => c.office !== next.office),
+      next,
+    ]);
+    setMessage(
+      `Diary saved for ${next.office} on this device. Capacity and holidays are kept on this device only: the booking backend does not read this diary yet.`,
+    );
+  };
+  const day = diaryDay(config, appts, date, TIME_SLOTS, loaded);
+  const countyCentres = OFFICES.filter((o) => officeKind(o) === "County centre");
+  const monroviaOffices = OFFICES.filter((o) => officeKind(o) === "Monrovia office");
+  return (
+    <div className="rounded-xl border-2 bg-[var(--surface)] p-5" style={{ borderColor: "#0a2a5e" }}>
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Appointment diary
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Capacity, holidays, county centres and embassy slots for each
+        office. Booked places come from this institution&apos;s real
+        appointments. Capacity and holidays are set here and kept on
+        this device only, because the booking backend does not read
+        this diary yet, so always check space here before promising a
+        visit.
+      </p>
+      {!loaded ? (
+        <p role="status" className="mt-2 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {loadFailed
+            ? "Appointments could not be loaded, so booked places are unknown and space cannot be checked. Nothing is claimed as available. Load the appointments again, then check."
+            : "Appointments are still loading, so booked places are not known yet and space cannot be checked. Nothing is claimed as available until the real appointments list has loaded."}
+        </p>
+      ) : null}
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div>
+          <FieldLabel htmlFor="diary-office">Office</FieldLabel>
+          <select id="diary-office" className={inputCls} value={office}
+            onChange={(e) => {
+              setOffice(e.target.value);
+              setCapacity("");
+              setMessage("");
+            }}>
+            <optgroup label="County centres">
+              {countyCentres.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </optgroup>
+            <optgroup label="Monrovia offices">
+              {monroviaOffices.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </optgroup>
+            <optgroup label="Embassy slots">
+              {EMBASSIES.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </optgroup>
+          </select>
+          <p className="mt-1 text-xs font-semibold text-[var(--dim)]">
+            {officeKind(office)}: {office}
+          </p>
+        </div>
+        <div>
+          <FieldLabel htmlFor="diary-date">Day</FieldLabel>
+          <input id="diary-date" type="date" className={inputCls} value={date}
+            onChange={(e) => setDate(e.target.value)} />
+        </div>
+        <div>
+          <FieldLabel htmlFor="diary-capacity">
+            Capacity per slot (people, blank means not set)
+          </FieldLabel>
+          <div className="flex gap-2">
+            <input id="diary-capacity" type="number" min={1} max={500} step={1}
+              className={inputCls}
+              value={capacity}
+              placeholder={
+                config.capacityPerSlot === null
+                  ? "Not set yet"
+                  : String(config.capacityPerSlot)
+              }
+              onChange={(e) => setCapacity(e.target.value)} />
+            <PrimaryButton
+              onClick={() =>
+                saveConfig({
+                  ...config,
+                  capacityPerSlot: capacity === "" ? null : Number(capacity),
+                })
+              }
+            >
+              Save capacity
+            </PrimaryButton>
+          </div>
+        </div>
+        <div>
+          <FieldLabel htmlFor="diary-holiday-date">Add a holiday or closed day</FieldLabel>
+          <div className="flex flex-wrap gap-2">
+            <input id="diary-holiday-date" type="date" className={inputCls}
+              value={holidayDate} onChange={(e) => setHolidayDate(e.target.value)} />
+            <input aria-label="Holiday name" className={inputCls} value={holidayLabel}
+              onChange={(e) => setHolidayLabel(e.target.value)}
+              placeholder="Holiday name citizens can read" />
+            <GhostButton
+              onClick={() => {
+                saveConfig({
+                  ...config,
+                  holidays: [
+                    ...config.holidays.filter((h) => h.date !== holidayDate),
+                    { date: holidayDate, label: holidayLabel.trim() },
+                  ].sort((a, b) => a.date.localeCompare(b.date)),
+                });
+                setHolidayDate("");
+                setHolidayLabel("");
+              }}
+            >
+              Add holiday
+            </GhostButton>
+          </div>
+        </div>
+      </div>
+      {config.holidays.length > 0 ? (
+        <ul className="mt-3 space-y-1 text-sm text-[var(--text)]">
+          {config.holidays.map((h) => (
+            <li key={h.date} className="flex flex-wrap items-center gap-2">
+              <span>
+                Closed {h.date}: {h.label}
+              </span>
+              <button
+                type="button"
+                className="font-bold text-[var(--warn)] underline"
+                onClick={() =>
+                  saveConfig({
+                    ...config,
+                    holidays: config.holidays.filter((x) => x.date !== h.date),
+                  })
+                }
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {day.map((slot) => (
+          <div key={slot.timeSlot} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
+            <p className="font-display font-bold text-[var(--text)]">{slot.timeSlot}</p>
+            <p className="text-[var(--dim)]">
+              {!slot.appointmentsLoaded
+                ? "Booked places are not loaded yet, so space cannot be confirmed."
+                : slot.closedReason
+                  ? slot.closedReason
+                  : slot.capacity === null
+                    ? `${slot.booked} booked. Capacity is not set for this office yet, so space cannot be confirmed.`
+                    : slot.full
+                      ? `${slot.booked} of ${slot.capacity} places booked. This slot is full.`
+                      : `${slot.booked} of ${slot.capacity} places booked, ${slot.remaining} left.`}
+            </p>
+          </div>
+        ))}
+      </div>
+      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+        <div>
+          <FieldLabel htmlFor="diary-check-slot">Slot to check</FieldLabel>
+          <select id="diary-check-slot" className={inputCls} value={checkSlot}
+            onChange={(e) => setCheckSlot(e.target.value)}>
+            {TIME_SLOTS.map((slot) => (
+              <option key={slot} value={slot}>{slot}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <FieldLabel htmlFor="diary-group">People coming</FieldLabel>
+          <input id="diary-group" type="number" min={1} step={1} className={inputCls}
+            value={groupSize} onChange={(e) => setGroupSize(e.target.value)} />
+        </div>
+        <PrimaryButton
+          disabled={!loaded}
+          onClick={() => {
+            const result = canBookDiarySlot({
+              config,
+              appointments: appts,
+              appointmentsLoaded: loaded,
+              date,
+              timeSlot: checkSlot,
+              groupSize: Number(groupSize),
+              timeSlots: TIME_SLOTS,
+              todayIso: todayIso(),
+            });
+            setMessage(
+              result.ok
+                ? `${result.message} Checking only: this does not book the visit. Booking stays in the application flow.`
+                : result.message,
+            );
+          }}
+        >
+          Check space in this slot
+        </PrimaryButton>
+      </div>
+      {message ? (
+        <p role="status" className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function InstitutionServicesEditor({
+  institution,
+  officerName = "",
+}: {
+  institution: string;
+  officerName?: string;
+}) {
   const queryClient = useQueryClient();
   const ministry = MINISTRIES.find((m) => m.name === institution);
   const settings = useQuery({
@@ -17719,62 +18375,161 @@ function InstitutionServicesEditor({ institution }: { institution: string }) {
     (settings.data?.settings ?? []).find((s) => s.service_id === serviceId);
   const [editing, setEditing] = useState("");
   const [fee, setFee] = useState("");
+  const [effectiveDate, setEffectiveDate] = useState("");
+  const [reason, setReason] = useState("");
   const [time, setTime] = useState("");
   const [note, setNote] = useState("");
+  const [feeMessage, setFeeMessage] = useState("");
+  const [approver, setApprover] = useState("");
+  const [returnNote, setReturnNote] = useState("");
+  const [attested, setAttested] = useState(false);
+  const [entries, setEntries] = useState<FeeEntry[]>(() =>
+    parseFeeEntries(storage.get(FEE_HISTORY_KEY)),
+  );
+  const persistEntries = (next: FeeEntry[]) => {
+    setEntries(next);
+    storage.set(FEE_HISTORY_KEY, JSON.stringify(next));
+  };
+  /* Processing time and the citizen note save through the existing
+     action. The fee itself never saves directly any more: a new fee
+     is recorded as a dated proposal waiting for PortaGov approval,
+     and the stored portal fee is left exactly as it was. */
   const save = useMutation({
-    mutationFn: async (serviceId: string) =>
-      await api.setInstitutionService({
+    mutationFn: async (serviceId: string) => {
+      const existing = overrideFor(serviceId);
+      return await api.setInstitutionService({
         institution,
         serviceId,
-        feeUsd: fee === "" ? null : Number(fee),
+        feeUsd: existing?.fee_usd ?? null,
         processingTime: time,
         note,
-      }),
+      });
+    },
     onSuccess: () => {
       setEditing("");
       void queryClient.invalidateQueries({ queryKey: ["inst-services"] });
     },
   });
+  const submitService = (s: Service) => {
+    const o = overrideFor(s.id);
+    const d = serviceDetails(s.id);
+    const current = currentFeeUsd(
+      entries,
+      institution,
+      s.id,
+      o?.fee_usd ?? d.feeUsd,
+      todayIso(),
+    );
+    if (fee !== "" && Number(fee) !== current) {
+      const proposal = proposeFeeChange({
+        id: `fee-${Date.now()}`,
+        serviceId: s.id,
+        serviceName: s.name,
+        institution,
+        feeUsd: Number(fee),
+        currentFeeUsd: current,
+        effectiveDate,
+        reason,
+        proposedBy: officerName || "Institution officer",
+        todayIso: todayIso(),
+      });
+      if (!proposal.ok || !proposal.entry) {
+        setFeeMessage(proposal.message);
+        return;
+      }
+      persistEntries([...entries, proposal.entry]);
+      setFeeMessage(
+        `${proposal.message} The proposal is dated ${todayIso()} and kept on this device only, because there is no backend endpoint for fee approval yet.`,
+      );
+    } else {
+      setFeeMessage("Time and note saved. The fee is unchanged.");
+    }
+    save.mutate(s.id);
+  };
+  const decide = (entry: FeeEntry, decision: "approve" | "return") => {
+    const result = decideFeeChange(entry, decision, {
+      actor: approver,
+      todayIso: todayIso(),
+      note: returnNote,
+      attested,
+    });
+    setFeeMessage(result.message);
+    if (result.ok) {
+      persistEntries(entries.map((e) => (e.id === entry.id ? result.entry : e)));
+    }
+  };
+  const mine = entries.filter((e) => e.institution === institution);
   return (
     <div className="space-y-3">
+      {feeMessage ? (
+        <p role="status" className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {feeMessage}
+        </p>
+      ) : null}
       {services.map((s) => {
         const o = overrideFor(s.id);
         const d = serviceDetails(s.id);
+        const current = currentFeeUsd(entries, institution, s.id, o?.fee_usd ?? d.feeUsd, todayIso());
+        const pending = mine.filter(
+          (e) => e.serviceId === s.id && e.status === "Pending PortaGov approval",
+        );
         return (
           <div key={s.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="font-display font-bold text-[var(--text)]">{s.name}</p>
                 <p className="text-sm text-[var(--dim)]">
-                  {o
-                    ? `Your portal fee: ${o.fee_usd !== null ? `$${o.fee_usd}` : "not set"}, your time: ${o.processing_time || d.processingTime}${o.note ? `. ${o.note}` : ""}`
-                    : `Catalogue fee $${d.feeUsd}, ${d.processingTime}. Set your own below.`}
+                  Current fee citizens pay: ${current}. Catalogue fee ${d.feeUsd}
+                  {o?.fee_usd !== null && o?.fee_usd !== undefined
+                    ? `, your portal fee $${o.fee_usd}`
+                    : ""}
+                  , {o?.processing_time || d.processingTime}
+                  {o?.note ? `. ${o.note}` : ""}
+                  {pending.length > 0
+                    ? ` ${pending.length} fee change${pending.length === 1 ? "" : "s"} waiting for PortaGov approval. Citizens still pay the current fee.`
+                    : ""}
                 </p>
               </div>
               <ServiceClosedToggle institution={institution} serviceId={s.id} serviceName={s.name} />
               <GhostButton
                 onClick={() => {
                   setEditing(editing === s.id ? "" : s.id);
-                  setFee(o?.fee_usd !== null && o?.fee_usd !== undefined ? String(o.fee_usd) : "");
+                  setFee("");
+                  setEffectiveDate("");
+                  setReason("");
                   setTime(o?.processing_time ?? "");
                   setNote(o?.note ?? "");
                 }}
               >
-                {editing === s.id ? "Close" : "Set our fee and time"}
+                {editing === s.id ? "Close" : "Propose fee, set time"}
               </GhostButton>
             </div>
             {editing === s.id ? (
               <form
-                className="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end"
+                className="mt-3 grid gap-3 sm:grid-cols-2"
                 onSubmit={(e: FormEvent) => {
                   e.preventDefault();
-                  save.mutate(s.id);
+                  submitService(s);
                 }}
               >
                 <div>
-                  <FieldLabel htmlFor={`isf-fee-${s.id}`}>Our fee in USD (blank keeps catalogue)</FieldLabel>
+                  <FieldLabel htmlFor={`isf-fee-${s.id}`}>
+                    Propose a new fee in USD (blank keeps the current fee)
+                  </FieldLabel>
                   <input id={`isf-fee-${s.id}`} {...FIELDS.setInstitutionService.feeUsd} type="number" className={inputCls} value={fee}
                     onChange={(e) => setFee(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel htmlFor={`isf-date-${s.id}`}>Date the new fee would start</FieldLabel>
+                  <input id={`isf-date-${s.id}`} type="date" className={inputCls} value={effectiveDate}
+                    onChange={(e) => setEffectiveDate(e.target.value)} />
+                </div>
+                <div className="sm:col-span-2">
+                  <FieldLabel htmlFor={`isf-reason-${s.id}`}>
+                    Reason for the fee change, in plain words citizens can read
+                  </FieldLabel>
+                  <input id={`isf-reason-${s.id}`} className={inputCls} value={reason}
+                    onChange={(e) => setReason(e.target.value)} />
                 </div>
                 <div>
                   <FieldLabel htmlFor={`isf-time-${s.id}`}>Our processing time</FieldLabel>
@@ -17787,14 +18542,94 @@ function InstitutionServicesEditor({ institution }: { institution: string }) {
                   <input id={`isf-note-${s.id}`} {...FIELDS.setInstitutionService.note} className={inputCls} value={note}
                     onChange={(e) => setNote(e.target.value)} />
                 </div>
-                <PrimaryButton type="submit" disabled={save.isPending}>
-                  Save
-                </PrimaryButton>
+                <div className="sm:col-span-2">
+                  <PrimaryButton type="submit" disabled={save.isPending}>
+                    Save time and note, record fee proposal
+                  </PrimaryButton>
+                </div>
               </form>
             ) : null}
           </div>
         );
       })}
+      <div className="rounded-xl border-2 bg-[var(--surface)] p-5" style={{ borderColor: "#0a2a5e" }}>
+        <h2 className="font-display text-lg font-bold text-[var(--text)]">
+          Fee and price history
+        </h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Every fee change for {institution} is dated and needs PortaGov
+          approval recorded with the attestation ticked. A change
+          waiting for approval is never the current fee. Records are
+          kept on this device only, because there is no backend
+          endpoint for fee approval yet, so citizens do not see these
+          records on their own devices yet. Citizens pay the current
+          fee from your portal fee where one is set, or the catalogue
+          fee, shown on the service page before they pay.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <FieldLabel htmlFor="fee-approver">
+              PortaGov approver name (typed here, not a PortaGov sign in)
+            </FieldLabel>
+            <input id="fee-approver" className={inputCls} value={approver}
+              onChange={(e) => setApprover(e.target.value)}
+              placeholder="The PortaGov officer who decided" />
+          </div>
+          <div>
+            <FieldLabel htmlFor="fee-return-note">Reason if a change is returned</FieldLabel>
+            <input id="fee-return-note" className={inputCls} value={returnNote}
+              onChange={(e) => setReturnNote(e.target.value)}
+              placeholder="Why the change is returned" />
+          </div>
+        </div>
+        <label className="mt-3 flex items-start gap-2 text-sm font-semibold text-[var(--text)]">
+          <input type="checkbox" className="mt-0.5 h-5 w-5" checked={attested}
+            onChange={(e) => setAttested(e.target.checked)} />
+          I attest that the named PortaGov approver made this decision
+          outside this screen. I understand typing a name here is not a
+          PortaGov sign in and the approval is recorded on this device
+          only.
+        </label>
+        <div className="mt-3 space-y-2">
+          {mine.length === 0 ? (
+            <p className="text-sm text-[var(--dim)]">
+              No fee changes recorded for {institution} on this device
+              yet. Citizens pay the current fee shown on each service,
+              from your portal fee where one is set or the catalogue
+              fee, before they pay.
+            </p>
+          ) : (
+            [...mine]
+              .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+              .map((entry) => (
+                <div key={entry.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
+                  <p className="font-bold text-[var(--text)]">
+                    {entry.serviceName}: ${entry.previousFeeUsd} to ${entry.feeUsd},
+                    from {entry.effectiveDate}
+                  </p>
+                  <p className="text-[var(--dim)]">
+                    Recorded {entry.recordedAt} by {entry.proposedBy}.{" "}
+                    {entry.status}
+                    {entry.approvedBy
+                      ? `, decided by ${entry.approvedBy} on ${entry.approvedAt}`
+                      : ""}
+                    . Reason: {entry.reason}
+                  </p>
+                  {entry.status === "Pending PortaGov approval" ? (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <GhostButton onClick={() => decide(entry, "approve")}>
+                        Record PortaGov approval
+                      </GhostButton>
+                      <GhostButton onClick={() => decide(entry, "return")}>
+                        Return this change
+                      </GhostButton>
+                    </div>
+                  ) : null}
+                </div>
+              ))
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -17936,7 +18771,19 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
         ) : null}
         {tab === "appointments" ? (
           <div className="mt-4 space-y-3">
-            {(appts.data?.appointments ?? []).length > 0 ? (
+            <AppointmentDiary
+              institution={ministry.name}
+              appointments={appts.data?.appointments}
+              appointmentsLoaded={appts.isSuccess}
+              appointmentsLoadError={appts.isError}
+            />
+            {!appts.isSuccess ? (
+              <p role="status" className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm font-semibold text-[var(--text)]">
+                {appts.isError
+                  ? "Appointments could not be loaded, so this list is not claimed to be complete or empty."
+                  : "Loading appointments. This list is shown once the real appointments have loaded."}
+              </p>
+            ) : (appts.data?.appointments ?? []).length > 0 ? (
               (appts.data?.appointments ?? []).map((a) => (
                 <div key={a.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
                   <p className="font-display font-bold text-[var(--text)]">
@@ -17977,8 +18824,9 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
           </div>
         ) : null}
         {tab === "services" ? (
-          <div className="mt-4">
-            <InstitutionServicesEditor institution={ministry.name} />
+          <div className="mt-4 space-y-5">
+            <InstitutionServiceStudio institution={ministry.name} officerName={session.name} />
+            <InstitutionServicesEditor institution={ministry.name} officerName={session.name} />
           </div>
         ) : null}
         {tab === "officers" ? (
