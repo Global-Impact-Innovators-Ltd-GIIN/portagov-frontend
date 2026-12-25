@@ -45,6 +45,7 @@ import { canBookDiarySlot, citizenFeeHistory, currentFeeUsd, decideFeeChange, di
 import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
+import { CONSOLE_ITEMS, automationRuleProblems, bannerState, countyCareBoard, fraudReviewFlags, helpDeskQueue, institutionGoLiveReadiness, messageTemplateProblems, paymentReconciliation, publicReport, releaseReadiness, resolveFeatureSwitch, serviceLifecycleTransition, trainingGate } from "./consoleControl";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
   SafeAreaTopScrim,
@@ -8254,6 +8255,629 @@ function ConsoleAnnouncementsPanel() {
   );
 }
 
+/* ---------- Console Control Centre, items 33 to 45 ----------
+   One panel on the console dashboard. It reads the applications and
+   payments the dashboard already loaded, plus the existing institution
+   and feature flag queries. Controls with no backend endpoint are
+   device draft previews and say so. Nothing here approves, releases,
+   settles, sends, certifies or goes live by itself: the existing
+   panels and buttons keep those jobs. */
+function ConsoleControlCentrePanel({
+  applications,
+  payments,
+  appsLoaded,
+  paymentsLoaded,
+  releaseMode,
+}: {
+  applications: ApplicationT[];
+  payments: PaymentT[];
+  appsLoaded: boolean;
+  paymentsLoaded: boolean;
+  releaseMode: string;
+}) {
+  const now = Date.now();
+  const institutions = useQuery({
+    queryKey: ["onboarded-all"],
+    queryFn: () => api.listOnboardedInstitutions({ includeAll: true }),
+  });
+  const flags = useQuery({
+    queryKey: ["feature-flags"],
+    queryFn: () => api.getFeatureFlags({}),
+  });
+  const instRows = institutions.data?.institutions ?? [];
+  const [instId, setInstId] = useState("");
+  const chosenInst = instRows.find((i) => String(i.id) === instId) ?? instRows[0];
+  const [evidence, setEvidence] = useState({
+    identityVerified: false,
+    officersVerified: false,
+    logoChecked: false,
+    servicesChecked: false,
+    feesChecked: false,
+    sandboxTested: false,
+    trainingCertified: false,
+  });
+  const readiness = chosenInst ? institutionGoLiveReadiness(chosenInst, evidence) : null;
+  const [docsChecked, setDocsChecked] = useState(false);
+  const held = applications.filter((a) => !a.released);
+  const [scopePlatform, setScopePlatform] = useState("unset");
+  const [scopeCounty, setScopeCounty] = useState("unset");
+  const [scopeInstitution, setScopeInstitution] = useState("unset");
+  const [killSwitch, setKillSwitch] = useState(false);
+  const scopeValue = (v: string) => (v === "on" ? true : v === "off" ? false : undefined);
+  const switchResult = resolveFeatureSwitch({
+    platform: scopeValue(scopePlatform),
+    county: scopeValue(scopeCounty),
+    institution: scopeValue(scopeInstitution),
+    killSwitch,
+  });
+  const [serviceState, setServiceState] = useState("draft");
+  const [serviceAction, setServiceAction] = useState("publish");
+  const serviceResult = serviceLifecycleTransition({
+    state: serviceState,
+    action: serviceAction,
+    version: 1,
+    expectedVersion: 1,
+    name: "Example service",
+    feeUsd: 0,
+    checklistCount: 1,
+    processingTime: "5 working days",
+  });
+  const recon = paymentReconciliation(payments, applications, appsLoaded && paymentsLoaded);
+  const [helpPriority, setHelpPriority] = useState("Normal");
+  const [helpAgeHours, setHelpAgeHours] = useState("80");
+  const helpPreview = helpDeskQueue(
+    [
+      {
+        id: 1,
+        queue: "Example queue",
+        priority: helpPriority,
+        status: "Open",
+        created_at: new Date(now - Math.max(0, Number(helpAgeHours) || 0) * 3600000).toISOString(),
+      },
+    ],
+    now,
+    true,
+  );
+  const [templateTitle, setTemplateTitle] = useState("");
+  const [templateBody, setTemplateBody] = useState("");
+  const templateProblems =
+    templateTitle || templateBody ? messageTemplateProblems(templateTitle, templateBody) : [];
+  const [autoKind, setAutoKind] = useState("incomplete_reminder");
+  const [autoDelay, setAutoDelay] = useState("48");
+  const [autoChannel, setAutoChannel] = useState("in_app");
+  const [autoBody, setAutoBody] = useState("");
+  const autoProblems = automationRuleProblems({
+    kind: autoKind,
+    enabled: false,
+    delayHours: Number(autoDelay),
+    channel: autoChannel,
+    templateBody: autoBody,
+    maxReminders: 3,
+  });
+  const report = publicReport(applications, payments, appsLoaded && paymentsLoaded, now);
+  const countyBoard = countyCareBoard(applications, appsLoaded);
+  const fraud = fraudReviewFlags(applications, payments, appsLoaded && paymentsLoaded);
+  const [bannerKind, setBannerKind] = useState("notice");
+  const [bannerTitle, setBannerTitle] = useState("");
+  const [bannerBody, setBannerBody] = useState("");
+  const [bannerEnd, setBannerEnd] = useState("");
+  const [bannerConfirm, setBannerConfirm] = useState("");
+  const banner = bannerState(
+    {
+      kind: bannerKind,
+      title: bannerTitle,
+      body: bannerBody,
+      startsAt: new Date(now).toISOString(),
+      endsAt: bannerEnd ? new Date(bannerEnd).toISOString() : "",
+      adminConfirmed: bannerConfirm === "EMERGENCY",
+      confirmWording: bannerConfirm,
+    },
+    now,
+  );
+  const [lessonsDone, setLessonsDone] = useState("0");
+  const [testScore, setTestScore] = useState("");
+  const [certifiedOn, setCertifiedOn] = useState("");
+  const gate = trainingGate(
+    {
+      lessonsCompleted: Number(lessonsDone) || 0,
+      lessonsTotal: TRAINING_LESSONS.length,
+      testScore: testScore === "" ? null : Number(testScore),
+      certifiedAt: certifiedOn ? new Date(certifiedOn).toISOString() : "",
+    },
+    now,
+  );
+  const cardCls = "rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4";
+  const detailCls = "rounded-lg bg-[var(--surface-alt)] p-3";
+  const summaryCls = "cursor-pointer text-sm font-bold text-[var(--text)]";
+  const smallCls = "mt-1 text-sm leading-relaxed text-[var(--dim)]";
+  const evidenceLabels: [keyof typeof evidence, string][] = [
+    ["identityVerified", "Identity verified"],
+    ["officersVerified", "Officers verified"],
+    ["logoChecked", "Logo checked"],
+    ["servicesChecked", "Services checked"],
+    ["feesChecked", "Fees checked"],
+    ["sandboxTested", "Sandbox tested"],
+    ["trainingCertified", "Training certified"],
+  ];
+  return (
+    <div className="rounded-xl border-2 p-5" style={{ borderColor: "#d9a821", backgroundColor: "var(--surface)" }}>
+      <p className="text-xs font-bold uppercase tracking-widest" style={{ color: "#92580a" }}>
+        Console Control Centre
+      </p>
+      <h2 className="mt-1 font-display text-xl font-extrabold text-[var(--text)]">
+        Items 33 to 45, one control centre
+      </h2>
+      <p className={smallCls}>
+        Every control below fails closed: missing evidence is a blocker, never a
+        pass. Live numbers come from the applications and payments already
+        loaded on this dashboard. Where the backend has no endpoint yet, the
+        card says device draft and nothing is saved, sent, settled or certified
+        from here.
+      </p>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        {CONSOLE_ITEMS.map((meta) => (
+          <a key={meta.item} href={meta.href} className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <span className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-sm text-[var(--text)]">
+                {meta.item}. {meta.title}
+              </strong>
+              <Chip tone={meta.wiring === "live" ? "gold" : "plain"}>{meta.wiring}</Chip>
+            </span>
+            <span className="mt-1 block text-sm text-[var(--dim)]">{meta.note}</span>
+            <span className="mt-1 block text-sm font-bold underline" style={{ color: "#0a2a5e" }}>
+              Open {meta.section}
+            </span>
+          </a>
+        ))}
+      </div>
+
+      <div className="mt-5 space-y-3">
+        <details className={detailCls}>
+          <summary className={summaryCls}>33. Institution onboarding readiness</summary>
+          {institutions.isError ? (
+            <p role="alert" className={smallCls}>Institutions could not be loaded, so no readiness is claimed here.</p>
+          ) : instRows.length === 0 ? (
+            <p className={smallCls}>No onboarded institution is loaded yet. Approvals live in the Institutions section.</p>
+          ) : (
+            <div className="mt-2 space-y-3">
+              <div>
+                <FieldLabel htmlFor="cc-institution">Institution</FieldLabel>
+                <select id="cc-institution" className={inputCls} value={chosenInst ? String(chosenInst.id) : ""} onChange={(e) => setInstId(e.target.value)}>
+                  {instRows.map((i) => (
+                    <option key={i.id} value={i.id}>{i.name}, {i.status}</option>
+                  ))}
+                </select>
+              </div>
+              <p className={smallCls}>
+                Tick only what you have personally verified. Ticks stay on this
+                device, they do not approve the institution and they do not take
+                it live. Approval and go live stay in the Institutions section.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {evidenceLabels.map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+                    <input type="checkbox" checked={evidence[key]} onChange={(e) => setEvidence({ ...evidence, [key]: e.target.checked })} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              {readiness ? (
+                <div>
+                  <p className="text-sm font-bold text-[var(--text)]">
+                    {readiness.stage}. {readiness.passed} of {readiness.total} checks pass.
+                    {readiness.readyForGoLive ? " Ready for the go live decision." : " Not ready for go live."}
+                  </p>
+                  <ul className="mt-2 space-y-1 text-sm text-[var(--dim)]">
+                    {readiness.checks.map((c) => (
+                      <li key={c.key}>{c.pass ? "Pass" : "Blocked"}: {c.label}. {c.detail}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>34. Release readiness for held applications</summary>
+          <p className={smallCls}>
+            Release mode is {releaseMode || "not loaded"}. A held application is
+            ready only with a recorded document check and a confirmed payment
+            record. Billing status words alone never release. The release
+            buttons stay in the Queues section.
+          </p>
+          <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+            <input type="checkbox" checked={docsChecked} onChange={(e) => setDocsChecked(e.target.checked)} />
+            Preview with the document check recorded
+          </label>
+          {!appsLoaded ? (
+            <p className={smallCls}>Applications have not loaded, so no readiness is claimed.</p>
+          ) : held.length === 0 ? (
+            <p className={smallCls}>Nothing is held by PortaGov in the loaded applications.</p>
+          ) : (
+            <ul className="mt-2 space-y-2 text-sm text-[var(--dim)]">
+              {held.slice(0, 5).map((a) => {
+                const r = releaseReadiness(a, paymentsLoaded ? payments : null, releaseMode, { documentsChecked: docsChecked });
+                return (
+                  <li key={a.id} className="rounded-lg bg-[var(--surface)] p-3">
+                    <strong className="text-[var(--text)]">{a.reference}, {a.service_name}</strong>: {r.decision}.
+                    <span className="block">{r.documents} {r.payment}</span>
+                    {r.blockers.length > 0 ? <span className="block">Blockers: {r.blockers.join(" ")}</span> : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>35. Feature switches by scope, device draft preview</summary>
+          <p className={smallCls}>
+            Platform switches are live in the System section
+            {flags.isError ? ", but they could not be loaded just now" : ""}.
+            County and institution scopes have no backend store yet, so this
+            preview stays on this device. Rule: the kill switch wins over
+            everything, then institution, then county, then platform. No
+            setting anywhere means off.
+          </p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-3">
+            {([
+              ["Platform", scopePlatform, setScopePlatform],
+              ["County", scopeCounty, setScopeCounty],
+              ["Institution", scopeInstitution, setScopeInstitution],
+            ] as [string, string, (v: string) => void][]).map(([label, value, set]) => (
+              <div key={label}>
+                <FieldLabel htmlFor={`cc-scope-${label}`}>{label}</FieldLabel>
+                <select id={`cc-scope-${label}`} className={inputCls} value={value} onChange={(e) => set(e.target.value)}>
+                  <option value="unset">No setting</option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+            ))}
+          </div>
+          <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+            <input type="checkbox" checked={killSwitch} onChange={(e) => setKillSwitch(e.target.checked)} />
+            Platform kill switch
+          </label>
+          <p className="mt-2 text-sm font-bold text-[var(--text)]">
+            Result: {switchResult.enabled ? "On" : "Off"}, decided by {switchResult.source}. {switchResult.reason}
+          </p>
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>36. Service lifecycle, device draft preview</summary>
+          <p className={smallCls}>
+            Services and fees are managed in the Services section. Saving a
+            publish, pause, retire or new version change needs a backend
+            endpoint, so this checks the rules only. A retired service must be
+            revised into a new draft before it can publish again.
+          </p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="cc-service-state">Current state</FieldLabel>
+              <select id="cc-service-state" className={inputCls} value={serviceState} onChange={(e) => setServiceState(e.target.value)}>
+                <option value="draft">Draft</option>
+                <option value="published">Published</option>
+                <option value="paused">Paused</option>
+                <option value="retired">Retired</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-service-action">Action</FieldLabel>
+              <select id="cc-service-action" className={inputCls} value={serviceAction} onChange={(e) => setServiceAction(e.target.value)}>
+                <option value="publish">Publish</option>
+                <option value="pause">Pause</option>
+                <option value="resume">Resume</option>
+                <option value="retire">Retire</option>
+                <option value="revise">Revise into new version</option>
+              </select>
+            </div>
+          </div>
+          <p className="mt-2 text-sm font-bold text-[var(--text)]">
+            {serviceResult.ok
+              ? `Allowed: ${serviceResult.from} to ${serviceResult.to}, version ${serviceResult.nextVersion}.`
+              : `Not allowed: ${serviceResult.problems.join(" ")}`}
+          </p>
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>37. Payment control room</summary>
+          {recon === null ? (
+            <p className={smallCls}>Payments or applications have not loaded, so no reconciliation is claimed.</p>
+          ) : (
+            <div className="mt-2 text-sm text-[var(--dim)]">
+              <p>
+                Confirmed {recon.confirmed} totalling {recon.confirmedTotal}. Recorded
+                awaiting confirmation {recon.recordedAwaiting}. Refund requested{" "}
+                {recon.refundRequested}. Refunded {recon.refunded} totalling{" "}
+                {recon.refundedTotal}. Failed or unknown {recon.failedOrUnknown}.
+              </p>
+              <p className="mt-1">
+                Missing transaction reference {recon.missingTransactionRef}. Duplicate
+                transaction references {recon.duplicateTransactionRefs}. Payments with
+                no matching application {recon.unmatchedPayments}. Billing unpaid{" "}
+                {recon.billingUnpaid}, part paid {recon.billingPartPaid}.
+              </p>
+              <p className="mt-1 font-semibold text-[var(--text)]">{recon.settlement}</p>
+              {recon.flags.length > 0 ? (
+                <ul className="mt-2 space-y-1">
+                  {recon.flags.slice(0, 8).map((f) => (
+                    <li key={`${f.reference}-${f.kind}`}>{f.reference}: {f.kind}. {f.detail}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1">No payment mismatch flags in the loaded records.</p>
+              )}
+            </div>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>38. Help desk deadlines, rule preview</summary>
+          <p className={smallCls}>
+            Ticket queues stay in the Help desk section. This preview shows the
+            deadline rule: Emergency 4 hours, Urgent and High 24 hours, Normal
+            72 hours, Low 120 hours. Overdue escalates to the supervisor, then
+            to the platform admin. Satisfaction is only claimed from recorded
+            answers.
+          </p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="cc-help-priority">Example priority</FieldLabel>
+              <select id="cc-help-priority" className={inputCls} value={helpPriority} onChange={(e) => setHelpPriority(e.target.value)}>
+                <option>Emergency</option>
+                <option>Urgent</option>
+                <option>Normal</option>
+                <option>Low</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-help-age">Example age in hours</FieldLabel>
+              <input id="cc-help-age" className={inputCls} inputMode="numeric" value={helpAgeHours} onChange={(e) => setHelpAgeHours(e.target.value)} />
+            </div>
+          </div>
+          <p className="mt-2 text-sm font-bold text-[var(--text)]">
+            {helpPreview && helpPreview.escalations.length > 0
+              ? helpPreview.escalations[0]?.label
+              : "Inside its deadline. No escalation."}
+          </p>
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>39. Message templates and delivery proof</summary>
+          <p className={smallCls}>
+            Platform mail stays in the Mail section for Super Admins. Templates
+            may only use the fields name, reference, service and institution.
+            Codes and passwords never belong in a template. Delivery is only
+            claimed with provider proof: sent is not delivered, delivered is
+            not read.
+          </p>
+          <div className="mt-2 space-y-2">
+            <div>
+              <FieldLabel htmlFor="cc-template-title">Template name, device draft</FieldLabel>
+              <input id="cc-template-title" className={inputCls} value={templateTitle} onChange={(e) => setTemplateTitle(e.target.value)} placeholder="For example: Come for biometrics" />
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-template-body">Template text, device draft</FieldLabel>
+              <textarea id="cc-template-body" className={inputCls} rows={3} value={templateBody} onChange={(e) => setTemplateBody(e.target.value)} placeholder="Hello {name}, your {service} reference is {reference}." />
+            </div>
+            {templateProblems.length > 0 ? (
+              <p role="alert" className="text-sm font-semibold text-[var(--warn)]">{templateProblems.join(" ")}</p>
+            ) : templateTitle || templateBody ? (
+              <p className="text-sm font-bold text-[var(--text)]">Template passes the safety check. Saving it needs the mail backend.</p>
+            ) : null}
+          </div>
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>40. Automation builder, device draft</summary>
+          <p className={smallCls}>
+            Incomplete reminders, appointment reminders and bring your
+            documents messages. Rules are checked on this device and nothing
+            sends from a draft. Reminders are capped so citizens are never
+            spammed.
+          </p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-3">
+            <div>
+              <FieldLabel htmlFor="cc-auto-kind">Rule kind</FieldLabel>
+              <select id="cc-auto-kind" className={inputCls} value={autoKind} onChange={(e) => setAutoKind(e.target.value)}>
+                <option value="incomplete_reminder">Incomplete reminder</option>
+                <option value="appointment_reminder">Appointment reminder</option>
+                <option value="bring_documents">Bring your documents</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-auto-delay">Timing in hours</FieldLabel>
+              <input id="cc-auto-delay" className={inputCls} inputMode="numeric" value={autoDelay} onChange={(e) => setAutoDelay(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-auto-channel">Channel</FieldLabel>
+              <select id="cc-auto-channel" className={inputCls} value={autoChannel} onChange={(e) => setAutoChannel(e.target.value)}>
+                <option value="in_app">In app</option>
+                <option value="email">Email</option>
+                <option value="sms">SMS</option>
+              </select>
+            </div>
+          </div>
+          <div className="mt-2">
+            <FieldLabel htmlFor="cc-auto-body">Message text</FieldLabel>
+            <textarea id="cc-auto-body" className={inputCls} rows={2} value={autoBody} onChange={(e) => setAutoBody(e.target.value)} placeholder="Plain words the citizen will read" />
+          </div>
+          {autoProblems.length > 0 ? (
+            <p role="alert" className="mt-2 text-sm font-semibold text-[var(--warn)]">{autoProblems.join(" ")}</p>
+          ) : (
+            <p className="mt-2 text-sm font-bold text-[var(--text)]">Rule passes validation. It stays a device draft until automation is wired.</p>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>41. Government and public report</summary>
+          {report === null ? (
+            <p className={smallCls}>Applications or payments have not loaded, so no report is claimed.</p>
+          ) : (
+            <div className="mt-2 text-sm text-[var(--dim)]">
+              <p>
+                Applications {report.totalApplications}. Completed {report.completed}.
+                Backlog open {report.backlogOpen}
+                {report.oldestBacklogDays !== null ? `, oldest waiting ${report.oldestBacklogDays} days` : ""}.
+                {report.medianDaysToComplete !== null ? ` Median time to complete ${report.medianDaysToComplete} days.` : ""}
+                {" "}Confirmed revenue {report.confirmedRevenue !== null ? report.confirmedRevenue : "hidden until the sample is large enough to protect privacy"}.
+              </p>
+              <p className="mt-1 font-semibold text-[var(--text)]">{report.privacy}</p>
+              {([
+                ["By county", report.byCounty],
+                ["By institution", report.byInstitution],
+                ["By service", report.byService],
+                ["By status", report.byStatus],
+              ] as [string, { label: string; display: string }[]][]).map(([label, rows]) => (
+                <div key={label} className="mt-2">
+                  <p className="font-bold text-[var(--text)]">{label}</p>
+                  <ul className="mt-1 space-y-1">
+                    {rows.map((r) => (
+                      <li key={r.label} className="flex flex-wrap justify-between gap-2">
+                        <span>{r.label}</span>
+                        <strong className="text-[var(--text)]">{r.display}</strong>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>42. County care board</summary>
+          {countyBoard === null ? (
+            <p className={smallCls}>Applications have not loaded, so no county board is claimed.</p>
+          ) : (
+            <div className="mt-2 text-sm text-[var(--dim)]">
+              <p className="font-semibold text-[var(--text)]">{countyBoard.note}</p>
+              {countyBoard.rows.length === 0 ? (
+                <p className="mt-1">No county is recorded on the loaded applications yet.</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {countyBoard.rows.map((r) => (
+                    <li key={r.county} className="rounded-lg bg-[var(--surface)] p-3">
+                      <strong className="text-[var(--text)]">{r.county}</strong>:{" "}
+                      {r.eligible
+                        ? `${r.completionShare}% completed, median ${r.medianDaysToComplete ?? "not recorded"} days${r.ratingAverage !== null ? `, rating ${r.ratingAverage} from ${r.ratingResponses} answers` : ", no rating claimed"}.`
+                        : r.label}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>43. Fraud and abuse review flags</summary>
+          {fraud === null ? (
+            <p className={smallCls}>Applications or payments have not loaded, so no flags are claimed.</p>
+          ) : (
+            <div className="mt-2 text-sm text-[var(--dim)]">
+              <p className="font-semibold text-[var(--text)]">{fraud.note}</p>
+              {fraud.flags.length === 0 ? (
+                <p className="mt-1">No review flags in the loaded records. That is not proof that nothing is wrong.</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {fraud.flags.slice(0, 10).map((f, idx) => (
+                    <li key={`${f.kind}-${idx}`} className="rounded-lg bg-[var(--surface)] p-3">
+                      <strong className="text-[var(--text)]">{f.kind}</strong>, {f.references.join(", ")}. {f.detail} {f.action}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>44. Announcements and emergency banner draft</summary>
+          <p className={smallCls}>
+            Posting notices is live in the Announcements section. Scheduling
+            and expiry have no backend store yet, so this draft stays on this
+            device. An emergency banner needs a Super Admin to type EMERGENCY
+            and always has an end time.
+          </p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="cc-banner-kind">Kind</FieldLabel>
+              <select id="cc-banner-kind" className={inputCls} value={bannerKind} onChange={(e) => setBannerKind(e.target.value)}>
+                <option value="notice">Notice</option>
+                <option value="closure">Closure</option>
+                <option value="emergency">Emergency</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-banner-end">Ends</FieldLabel>
+              <input id="cc-banner-end" type="datetime-local" className={inputCls} value={bannerEnd} onChange={(e) => setBannerEnd(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-2 space-y-2">
+            <div>
+              <FieldLabel htmlFor="cc-banner-title">Title</FieldLabel>
+              <input id="cc-banner-title" className={inputCls} value={bannerTitle} onChange={(e) => setBannerTitle(e.target.value)} placeholder="Plain title citizens understand at once" />
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-banner-body">Message</FieldLabel>
+              <textarea id="cc-banner-body" className={inputCls} rows={2} value={bannerBody} onChange={(e) => setBannerBody(e.target.value)} placeholder="What happened, who it affects, what to do" />
+            </div>
+            {bannerKind === "emergency" ? (
+              <div>
+                <FieldLabel htmlFor="cc-banner-confirm">Type EMERGENCY to confirm</FieldLabel>
+                <input id="cc-banner-confirm" className={inputCls} value={bannerConfirm} onChange={(e) => setBannerConfirm(e.target.value)} />
+              </div>
+            ) : null}
+          </div>
+          <p className="mt-2 text-sm font-bold text-[var(--text)]">
+            Draft state: {banner.state}. {banner.label}
+            {banner.problems.length > 0 && (bannerTitle || bannerBody) ? ` ${banner.problems.join(" ")}` : ""}
+          </p>
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>45. Training and certification gate</summary>
+          <p className={smallCls}>
+            Guides are live on the{" "}
+            <a href="#/training" className="font-bold underline">training page</a>.
+            Test scores and certification records have no backend store yet, so
+            this gate check stays on this device and grants no access by
+            itself. Live access needs every lesson, a passing test and a
+            recorded certification date that has not expired.
+          </p>
+          <div className="mt-2 grid gap-2 sm:grid-cols-3">
+            <div>
+              <FieldLabel htmlFor="cc-lessons">Lessons finished of {TRAINING_LESSONS.length}</FieldLabel>
+              <input id="cc-lessons" className={inputCls} inputMode="numeric" value={lessonsDone} onChange={(e) => setLessonsDone(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-score">Test score percent</FieldLabel>
+              <input id="cc-score" className={inputCls} inputMode="numeric" value={testScore} onChange={(e) => setTestScore(e.target.value)} placeholder="Pass mark 80" />
+            </div>
+            <div>
+              <FieldLabel htmlFor="cc-certified">Certification date</FieldLabel>
+              <input id="cc-certified" type="date" className={inputCls} value={certifiedOn} onChange={(e) => setCertifiedOn(e.target.value)} />
+            </div>
+          </div>
+          <p className="mt-2 text-sm font-bold text-[var(--text)]">
+            Gate: {gate.state}. {gate.canAccessLive ? "Meets the gate on these records." : gate.blockers.join(" ")}
+          </p>
+        </details>
+      </div>
+      <p className={smallCls}>
+        Backend still needed before these become live controls: scoped feature
+        switch storage, service lifecycle saving, help desk ticket feed with
+        satisfaction answers, template and delivery proof storage, automation
+        sending, banner scheduling, and training test and certification
+        records. Until then the labels above stay honest.
+      </p>
+    </div>
+  );
+}
+
 /* ---------- PortaGov Console sections ----------
    The console is one page (#/reports) with sections in the address:
    #/reports is the dashboard, #/reports/queues is the queues section,
@@ -8616,6 +9240,13 @@ function PlatformPage() {
         ))}
       </div>
           <MoneyPanel />
+          <ConsoleControlCentrePanel
+            applications={all}
+            payments={payments.data?.payments ?? []}
+            appsLoaded={Boolean(apps.data) && !apps.isError}
+            paymentsLoaded={Boolean(payments.data) && !payments.isError}
+            releaseMode={mode.data?.mode ?? ""}
+          />
         </div>
       ) : null}
       {section === "queues" ? (
