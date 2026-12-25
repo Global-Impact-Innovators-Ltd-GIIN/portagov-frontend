@@ -39,6 +39,7 @@ import { ageOn, assessPassportPhoto, familyConsentWording, neighbourReceiptText,
 import { appointmentInZone, paymentMatches, validateReschedule } from "./citizenCentres";
 import { USSD_MENU, assistantApprovedAnswer, smsPreview, ussdReply, type UssdChoice } from "./citizenChannels";
 import { caseChecklist, caseCounty, filterQueue, fourEyesCheck, fourEyesNote, isUrgentCase, queueSummary, riskFlags, sensitiveReasons, sortQueue, validateCaseDecision, EMPTY_QUEUE_FILTER, type QueueFilter } from "./institutionDesk";
+import { correctionRequestDraft, dailyInstitutionSummary, FAILED_PICKUP_REASONS, failedPickupMessage, failedPickupProblems, fillTemplateForCase, findPickupCase, messageSecretProblems, parsePickupAttempts, pickupCheckProblems, pickupCompletionNote, READY_STATUS, type CollectorKind, type PickupAttempt } from "./institutionOperations";
 import { canBookDiarySlot, citizenFeeHistory, currentFeeUsd, decideFeeChange, diaryConfigProblems, diaryDay, emptyStudioDraft, officeKind, parseDiaryConfigs, parseFeeEntries, parseStudioDrafts, proposeFeeChange, reviseStudioDraft, studioPreviewLines, studioReadiness, studioTransition, type DiaryAppointment, type DiaryConfig, type FeeEntry, type StudioAction, type StudioDraft, type StudioFormField } from "./institutionStudio";
 import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certificateShareText, certificateState, duplicateSubmitMessage, offlineDraftMessage, offlineSubmitMessage, parseDigests, pruneDigests, submitDigest } from "./citizenVault";
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
@@ -7542,7 +7543,10 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
     if (s === app.status) return true;
     if (!backendStatus) return true;
     if (s === "Ready for collection") return backendStatus === "approved";
-    if (s === "Completed") return backendStatus === "ready_for_collection";
+    /* Completion is collection: it happens only at the pickup desk,
+       after the code, identity and signature checks. The status
+       picker never completes a case on its own. */
+    if (s === "Completed") return false;
     if (s === "Appointment set") return backendStatus === "in_review";
     if (s === "More information needed")
       return backendStatus === "in_review" || backendStatus === "submitted";
@@ -7551,7 +7555,7 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
   const statusHint = (s: string): string => {
     if (statusAllowed(s)) return "";
     if (s === "Ready for collection") return "Approve the application first";
-    if (s === "Completed") return "Mark it ready for collection first";
+    if (s === "Completed") return "Complete collection at the pickup desk";
     if (s === "Appointment set") return "Only while the application is in review";
     return "Not available at this step";
   };
@@ -7856,7 +7860,13 @@ function InstitutionRow({ app }: { app: ApplicationT }) {
           <GhostButton onClick={decideReject} disabled={reject.isPending || approve.isPending || update.isPending}>
             {reject.isPending ? "Rejecting..." : "Reject with reason"}
           </GhostButton>
-          <PrimaryButton onClick={() => update.mutate(undefined)} disabled={update.isPending || approve.isPending || reject.isPending}>
+          <PrimaryButton onClick={() => {
+            if (status === "Completed" && app.status !== "Completed") {
+              setDecisionError("Complete collection at the pickup desk, after the pickup code, identity and signature checks.");
+              return;
+            }
+            update.mutate(undefined);
+          }} disabled={update.isPending || approve.isPending || reject.isPending}>
             {update.isPending ? "Saving..." : saved ? "Saved" : "Update citizen"}
           </PrimaryButton>
         </div>
@@ -7993,6 +8003,14 @@ function InstitutionPage() {
         <div className="mt-5 space-y-5">
           <OfficerWorkList institution={ministry} />
           <InstitutionDailySummary institution={ministry} />
+          <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+            <summary className="cursor-pointer p-4 font-display font-bold text-[var(--text)]">
+              Pickup desk
+            </summary>
+            <div className="border-t border-[var(--border)] p-4">
+              <PickupDesk institution={ministry} />
+            </div>
+          </details>
           <details className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
             <summary className="cursor-pointer p-4 font-display font-bold text-[var(--text)]">
               Service studio and fee history
@@ -14959,44 +14977,78 @@ function InstitutionReports({ institution }: { institution: string }) {
   );
 }
 
-/* ---------- daily summary for one institution ---------- */
+/* ---------- item 29: daily summary for one institution ---------- */
 
-/** Today's numbers for one institution only, counted from its real
-    applications for today: how many came in, how many were finished,
-    and how many are still waiting. Finished means completed today.
-    Still waiting means released to the institution and not finished
-    yet. The date is shown, so yesterday's numbers are never mistaken
-    for today's. */
+/** Today at one institution, counted only from the real cases
+    loaded on this desk for that institution: received today,
+    completed today, still waiting, overdue waiting over 48 hours,
+    ready for collection, and recorded paid money. Revenue is the
+    recorded paid value on loaded cases with billing exactly Paid;
+    the case list carries no payment date, so today revenue is not
+    invented. Complaints have no institution feed yet and show the
+    reason, never a made up zero. Until the case list loads
+    successfully there is no summary at all. */
 function InstitutionDailySummary({ institution }: { institution: string }) {
-  const s = useQuery({
-    queryKey: ["institution-daily-summary", institution],
-    queryFn: () => api.getInstitutionDailySummary({ institution }),
+  const apps = useQuery({
+    queryKey: ["institution-apps"],
+    queryFn: () => api.listInstitutionApplications({ limit: 100 }),
+    refetchInterval: LIVE_POLL_MS,
   });
-  const d = s.data;
+  const summary = dailyInstitutionSummary(
+    apps.data?.applications ?? [],
+    institution,
+    Date.now(),
+    apps.isSuccess,
+  );
+  const dateLabel = new Date().toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
   return (
     <div className="rounded-xl p-5 text-white" style={{ backgroundColor: "#0a2a5e" }}>
       <h2 className="font-display text-lg font-bold">Today at {institution}</h2>
-      <p className="text-sm text-white/85">{d?.date_label ?? "Loading..."}</p>
-      {d ? (
-        <div className="mt-3 grid grid-cols-2 gap-3 text-center sm:grid-cols-4">
-          {[
-            [`${d.came_in_today}`, "came in today"],
-            [`${d.finished_today}`, "finished today"],
-            [`${d.still_waiting}`, "still waiting"],
-            [`${d.ready_for_collection}`, "ready for collection"],
-          ].map(([n, label]) => (
-            <div key={label} className="rounded-lg bg-white/10 p-3">
-              <p className="font-display text-2xl font-extrabold" style={{ color: "#d9a821" }}>{n}</p>
-              <p className="text-xs text-white/85">{label}</p>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      <p className="mt-3 text-sm text-white/85">
-        Came in counts applications submitted today. Finished counts
-        applications completed today. Still waiting counts applications
-        already released to this institution that are not finished yet.
-      </p>
+      <p className="text-sm text-white/85">{dateLabel}</p>
+      {summary ? (
+        <>
+          <div className="mt-3 grid grid-cols-2 gap-3 text-center sm:grid-cols-4">
+            {[
+              [`${summary.receivedToday}`, "received today"],
+              [`${summary.completedToday}`, "completed today"],
+              [`${summary.stillWaiting}`, "still waiting"],
+              [`${summary.overdueWaiting}`, "overdue, waiting over 48 hours"],
+              [`${summary.readyForCollection}`, "ready for collection"],
+              [`${summary.readyUncollectedOver7Days}`, "ready uncollected over 7 days"],
+              [`$${summary.recordedPaidCompletedTodayUsd}`, "recorded paid, completed today"],
+              [`$${summary.recordedPaidLoadedUsd}`, "recorded paid on loaded cases"],
+            ].map(([n, label]) => (
+              <div key={label} className="rounded-lg bg-white/10 p-3">
+                <p className="font-display text-2xl font-extrabold" style={{ color: "#d9a821" }}>{n}</p>
+                <p className="text-xs text-white/85">{label}</p>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-sm text-white/85">
+            Counted from the {summary.loadedCases} released cases loaded on
+            this desk for {institution} only. Received counts cases submitted
+            today. Completed counts cases completed today. Overdue means
+            waiting over 48 hours, the same rule the officer queue uses.
+            Recorded paid counts only billing exactly Paid on those loaded
+            cases; the case list carries no payment date, so revenue for
+            today alone is not claimed.
+          </p>
+          <p className="mt-2 text-sm text-white/85">
+            Complaints: not shown. {summary.complaintsNote}
+          </p>
+        </>
+      ) : (
+        <p role="alert" className="mt-3 rounded-lg bg-white/10 p-3 text-sm font-semibold">
+          {apps.isError
+            ? "The institution case list could not be loaded, so today summary is not shown. No received, completed, overdue or revenue number is claimed until the real cases load."
+            : "Loading the real institution cases. Today summary is shown once they have loaded, never as zeros first."}
+        </p>
+      )}
     </div>
   );
 }
@@ -16055,34 +16107,57 @@ function TemplateLibrary({ institution }: { institution: string }) {
       setBody("");
       void queryClient.invalidateQueries({ queryKey: ["templates"] });
     },
+    onError: (e) =>
+      setFormError(e instanceof Error ? e.message : "The template could not be saved."),
   });
   const del = useMutation({
     mutationFn: async (id: number) => await api.deleteReplyTemplate({ id }),
     onSuccess: () =>
       void queryClient.invalidateQueries({ queryKey: ["templates"] }),
   });
+  const rows = (templates.data?.templates ?? []).filter(
+    (t) => t.institution === institution,
+  );
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
-        Template reply library
+        Message templates for {institution}
       </h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Answers your officers send often, written once, in plain words.
-        Pick one in the message form on any application and adjust it
-        before sending.
+        Pick one in the message form on any {institution} application and
+        adjust it before sending. Templates belong to this institution
+        only and are kept on this device until a backend template store
+        exists, so another officer device does not see them yet. The
+        plain fields {"{name}"}, {"{reference}"}, {"{service}"} and{" "}
+        {"{institution}"} fill from the case. Codes and passwords never
+        belong in a template.
       </p>
-      <ul className="mt-3 space-y-2">
-        {(templates.data?.templates ?? []).map((t) => (
-          <li key={t.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
-            <p className="font-bold text-[var(--text)]">{t.title}</p>
-            <p className="text-[var(--dim)]">{t.body}</p>
-            <button type="button" className="mt-1 text-sm font-bold text-[var(--warn)] underline"
-              onClick={() => del.mutate(t.id)}>
-              Remove template
-            </button>
-          </li>
-        ))}
-      </ul>
+      {!templates.isSuccess ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {templates.isError
+            ? "Templates could not be loaded, so this list is not claimed complete or empty."
+            : "Loading templates for this institution."}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {rows.map((t) => (
+            <li key={t.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm">
+              <p className="font-bold text-[var(--text)]">{t.title}</p>
+              <p className="text-[var(--dim)]">{t.body}</p>
+              <button type="button" className="mt-1 text-sm font-bold text-[var(--warn)] underline"
+                onClick={() => del.mutate(t.id)}>
+                Remove template
+              </button>
+            </li>
+          ))}
+          {rows.length === 0 ? (
+            <li className="text-sm text-[var(--dim)]">
+              No templates saved for {institution} on this device yet.
+            </li>
+          ) : null}
+        </ul>
+      )}
       <form
         className="mt-3 grid gap-3 sm:grid-cols-2"
         onSubmit={(e: FormEvent) => {
@@ -16090,6 +16165,11 @@ function TemplateLibrary({ institution }: { institution: string }) {
           setFormError("");
           if (!title.trim() || !body.trim()) {
             setFormError("Give the template a name and write the reply text, then save.");
+            return;
+          }
+          const secrets = messageSecretProblems(body);
+          if (secrets.length > 0) {
+            setFormError(secrets[0] ?? "Remove the code or password from the template.");
             return;
           }
           add.mutate();
@@ -16962,40 +17042,383 @@ function ReconciliationPanel() {
   );
 }
 
-/* ---------- ready to collect queue ---------- */
+/* ---------- item 27: pickup desk ---------- */
 
-function ReadyQueue({ institution }: { institution?: string }) {
+/** Collection desk for one institution. The officer scans or types
+    the citizen pickup code: a desk scanner types into the same box,
+    and camera scanning is not claimed. The code only opens a case
+    exactly ready for collection at this institution, the ready list
+    never shows any code, identity and signature are officer
+    attestation in plain words, never a biometric claim, and no code
+    or ID number is written into any record. Completion rides the
+    real backend complete action. Failed pickups are logged on this
+    device only, because there is no backend pickup endpoint yet,
+    and an identified citizen also gets the reason on their
+    application thread. */
+function PickupDesk({ institution }: { institution: string }) {
+  const queryClient = useQueryClient();
   const apps = useQuery({
     queryKey: ["institution-apps"],
     queryFn: () => api.listInstitutionApplications({ limit: 100 }),
     refetchInterval: LIVE_POLL_MS,
   });
-  const ready = (apps.data?.applications ?? []).filter(
-    (a: ApplicationT) =>
-      a.status === "Ready for collection" &&
-      (!institution || a.institution === institution),
+  const officerName =
+    typeof window !== "undefined" ? storage.get("portagov-officer") ?? "" : "";
+  const [code, setCode] = useState("");
+  const [foundId, setFoundId] = useState<number | null>(null);
+  const [collectorKind, setCollectorKind] = useState<CollectorKind>("citizen");
+  const [collectorName, setCollectorName] = useState("");
+  const [signatureName, setSignatureName] = useState("");
+  const [idType, setIdType] = useState("");
+  const [identityAttested, setIdentityAttested] = useState(false);
+  const [proxyCode, setProxyCode] = useState("");
+  const [reason, setReason] = useState<string>(FAILED_PICKUP_REASONS[0]);
+  const [failNote, setFailNote] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [log, setLog] = useState<PickupAttempt[]>(() =>
+    parsePickupAttempts(storage.get(`portagov-pickup-log-${institution}`), institution),
   );
+  const all = apps.data?.applications ?? [];
+  const ready = all.filter(
+    (a: ApplicationT) =>
+      a.status === READY_STATUS && a.released && a.institution === institution,
+  );
+  const found =
+    foundId === null
+      ? null
+      : (all.find(
+          (a: ApplicationT) =>
+            a.id === foundId &&
+            a.institution === institution &&
+            a.released &&
+            a.status === READY_STATUS,
+        ) ?? null);
+  const recordAttempt = (attempt: PickupAttempt) => {
+    const next = [attempt, ...log].slice(0, 50);
+    setLog(next);
+    storage.set(`portagov-pickup-log-${institution}`, JSON.stringify(next));
+  };
+  const checkCode = () => {
+    setNotice("");
+    setError("");
+    const result = findPickupCase(all, institution, code, apps.isSuccess);
+    if (!result.ok) {
+      setFoundId(null);
+      setError(result.message);
+      return;
+    }
+    setFoundId(result.app.id);
+    setCollectorKind("citizen");
+    setCollectorName(result.app.applicant_name);
+    setSignatureName("");
+    setIdType("");
+    setIdentityAttested(false);
+    setProxyCode("");
+    setNotice(
+      `Code matched: ${result.app.service_name} for ${result.app.applicant_name}, ${result.app.reference}. Now check identity before handing anything over.`,
+    );
+  };
+  const completeCollection = async () => {
+    setNotice("");
+    setError("");
+    if (!found) {
+      setError("Scan or type the pickup code and match a ready case first.");
+      return;
+    }
+    const check = {
+      collectorKind,
+      collectorName,
+      signatureName,
+      idType,
+      identityAttested,
+      proxyCode,
+    };
+    const problems = pickupCheckProblems(found, check);
+    if (problems.length > 0) {
+      setError(problems[0] ?? "The identity check is not complete.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateApplicationStatus({
+        id: found.id,
+        status: "Completed",
+        statusNote: pickupCompletionNote(found, check, officerName),
+        officerName,
+      });
+      recordAttempt({
+        institution,
+        reference: found.reference,
+        outcome: "collected",
+        reason: "",
+        officer: officerName,
+        at: new Date().toISOString(),
+      });
+      setNotice(
+        `Collection completed for ${found.reference}. The citizen can see the completed status now.`,
+      );
+      setCode("");
+      setFoundId(null);
+      setSignatureName("");
+      setProxyCode("");
+      setIdentityAttested(false);
+      void queryClient.invalidateQueries({ queryKey: ["institution-apps"] });
+      void queryClient.invalidateQueries({ queryKey: ["all-apps"] });
+      void queryClient.invalidateQueries({ queryKey: ["applications"] });
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Collection could not be completed. Nothing was handed over on the system.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const recordFailed = async () => {
+    setNotice("");
+    setError("");
+    const problems = failedPickupProblems(reason, failNote, found);
+    if (problems.length > 0) {
+      setError(problems[0] ?? "Choose the failed pickup reason.");
+      return;
+    }
+    recordAttempt({
+      institution,
+      reference: found ? found.reference : "No matching case",
+      outcome: "failed",
+      reason: failNote.trim() ? `${reason}. ${failNote.trim()}` : reason,
+      officer: officerName,
+      at: new Date().toISOString(),
+    });
+    if (!found) {
+      setNotice(
+        "Failed pickup recorded on this device only. No case was identified, so no citizen was messaged and no code was stored.",
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.sendInstitutionMessage({
+        applicationId: found.id,
+        body: failedPickupMessage(found, reason, failNote),
+      });
+      setNotice(
+        `Failed pickup recorded on this device, and the reason was sent to the citizen on application ${found.reference}. The document stays at the desk.`,
+      );
+    } catch (e) {
+      setError(
+        `Failed pickup recorded on this device only. The citizen message was not sent: ${e instanceof Error ? e.message : "the message action failed."}`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
       <h2 className="font-display text-lg font-bold text-[var(--text)]">
-        Ready to collect queue ({ready.length})
+        Pickup desk ({ready.length} ready)
       </h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        Separate from work in review: these are finished and waiting for
-        their owners. Check the pickup code before you hand anything over.
+        Scan or type the pickup code. A desk scanner types into the same
+        box; camera scanning is not claimed. The code only opens a case
+        exactly ready for collection at {institution}, and this list never
+        shows any code. Identity and signature are your attestation as
+        the officer who saw the ID, not a biometric check.
       </p>
-      <ul className="mt-3 space-y-2">
-        {ready.map((a: ApplicationT) => (
-          <li key={a.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
-            <strong>{a.service_name}</strong> for {a.applicant_name}, {a.reference},
-            ready since {fmtDate(a.updated_at)}, pickup code{" "}
-            <strong>{a.pickup_code || "sent by SMS"}</strong>
-          </li>
-        ))}
-        {ready.length === 0 ? (
-          <li className="text-sm text-[var(--dim)]">Nothing is waiting for collection right now.</li>
-        ) : null}
-      </ul>
+      {!apps.isSuccess ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {apps.isError
+            ? "The institution case list could not be loaded, so the pickup desk is closed until it loads. No code can be checked and nothing is claimed ready or empty."
+            : "Loading the institution case list. The pickup desk opens once the real cases have loaded."}
+        </p>
+      ) : (
+        <>
+          <ul className="mt-3 space-y-2">
+            {ready.map((a: ApplicationT) => (
+              <li key={a.id} className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+                <strong>{a.service_name}</strong> for {a.applicant_name}, {a.reference},
+                ready since {fmtDate(a.updated_at)}
+                {a.proxy_name ? ", proxy recorded by the citizen" : ""}
+              </li>
+            ))}
+            {ready.length === 0 ? (
+              <li className="text-sm text-[var(--dim)]">Nothing is waiting for collection right now.</li>
+            ) : null}
+          </ul>
+          <form
+            className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              checkCode();
+            }}
+          >
+            <div>
+              <FieldLabel htmlFor={`pickup-code-${institution}`}>Scan or type the pickup code</FieldLabel>
+              <input
+                id={`pickup-code-${institution}`}
+                className={inputCls}
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                autoComplete="off"
+                placeholder="The code the citizen shows you"
+              />
+            </div>
+            <PrimaryButton type="submit">Check code</PrimaryButton>
+          </form>
+          {found ? (
+            <div className="mt-4 space-y-3 rounded-lg bg-[var(--surface-alt)] p-4">
+              <p className="text-sm font-bold text-[var(--text)]">
+                {found.service_name} for {found.applicant_name}, {found.reference}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <FieldLabel htmlFor={`collector-kind-${found.id}`}>Who is collecting</FieldLabel>
+                  <select
+                    id={`collector-kind-${found.id}`}
+                    className={inputCls}
+                    value={collectorKind}
+                    onChange={(e) => {
+                      const kind = e.target.value === "proxy" ? "proxy" : "citizen";
+                      setCollectorKind(kind);
+                      setCollectorName(kind === "proxy" ? found.proxy_name : found.applicant_name);
+                    }}
+                  >
+                    <option value="citizen">The citizen</option>
+                    <option value="proxy">A proxy the citizen recorded</option>
+                  </select>
+                </div>
+                <div>
+                  <FieldLabel htmlFor={`collector-name-${found.id}`}>Collector full name</FieldLabel>
+                  <input
+                    id={`collector-name-${found.id}`}
+                    className={inputCls}
+                    value={collectorName}
+                    onChange={(e) => setCollectorName(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <FieldLabel htmlFor={`collector-id-${found.id}`}>ID type you saw</FieldLabel>
+                  <select
+                    id={`collector-id-${found.id}`}
+                    className={inputCls}
+                    value={idType}
+                    onChange={(e) => setIdType(e.target.value)}
+                  >
+                    <option value="">Choose the ID type</option>
+                    <option>National ID</option>
+                    <option>Passport</option>
+                    <option>Voter card</option>
+                    <option>Driving licence</option>
+                  </select>
+                </div>
+                {collectorKind === "proxy" ? (
+                  <div>
+                    <FieldLabel htmlFor={`proxy-code-${found.id}`}>Proxy consent code</FieldLabel>
+                    <input
+                      id={`proxy-code-${found.id}`}
+                      className={inputCls}
+                      value={proxyCode}
+                      onChange={(e) => setProxyCode(e.target.value)}
+                      autoComplete="off"
+                      placeholder="The code the citizen gave the proxy"
+                    />
+                  </div>
+                ) : null}
+                <div>
+                  <FieldLabel htmlFor={`collector-signature-${found.id}`}>
+                    Collection signature: collector types their full name
+                  </FieldLabel>
+                  <input
+                    id={`collector-signature-${found.id}`}
+                    className={inputCls}
+                    value={signatureName}
+                    onChange={(e) => setSignatureName(e.target.value)}
+                    autoComplete="off"
+                    placeholder="Typed in front of you at the desk"
+                  />
+                </div>
+              </div>
+              <label className="flex items-start gap-2 text-sm font-semibold text-[var(--text)]">
+                <input
+                  type="checkbox"
+                  className="mt-1 h-5 w-5"
+                  checked={identityAttested}
+                  onChange={(e) => setIdentityAttested(e.target.checked)}
+                />
+                <span>
+                  I attest I saw the collector ID, the name matched, and the
+                  collector signed by typing their full name in front of me.
+                  I understand this is officer attestation, not a biometric
+                  check, and no ID number is recorded.
+                </span>
+              </label>
+              <PrimaryButton onClick={() => void completeCollection()} disabled={busy}>
+                {busy ? "Completing..." : "Complete collection"}
+              </PrimaryButton>
+            </div>
+          ) : null}
+          <div className="mt-4 space-y-3 rounded-lg border border-[var(--border)] p-4">
+            <p className="text-sm font-bold text-[var(--text)]">Record a failed pickup</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <FieldLabel htmlFor={`failed-reason-${institution}`}>Why collection failed</FieldLabel>
+                <select
+                  id={`failed-reason-${institution}`}
+                  className={inputCls}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                >
+                  {FAILED_PICKUP_REASONS.map((r) => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <FieldLabel htmlFor={`failed-note-${institution}`}>Plain words for the citizen (optional unless Other)</FieldLabel>
+                <input
+                  id={`failed-note-${institution}`}
+                  className={inputCls}
+                  value={failNote}
+                  onChange={(e) => setFailNote(e.target.value)}
+                  placeholder="For example: come again with your national ID"
+                />
+              </div>
+            </div>
+            <GhostButton onClick={() => void recordFailed()} disabled={busy}>
+              Record failed pickup
+            </GhostButton>
+            <p className="text-sm text-[var(--dim)]">
+              Failed pickups are logged on this device only until a backend
+              pickup record exists. Where a case was identified, the citizen
+              also gets the reason on their application thread.
+            </p>
+            {log.length > 0 ? (
+              <ul className="space-y-1 text-sm text-[var(--dim)]">
+                {log.slice(0, 5).map((entry, i) => (
+                  <li key={`${entry.at}-${i}`}>
+                    {fmtDateTime(entry.at)}, {entry.reference}, {entry.outcome}
+                    {entry.reason ? `: ${entry.reason}` : ""}
+                    {entry.officer ? `, officer ${entry.officer}` : ""}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </>
+      )}
+      {notice ? (
+        <p role="status" className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {notice}
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -17126,19 +17549,24 @@ function DocumentVerification({ app }: { app: ApplicationT }) {
   );
 }
 
-/* ---------- bulk message tool (institution) ---------- */
+/* ---------- item 28: bulk message tool (institution) ---------- */
 
 function BulkMessageTool({ institution }: { institution: string }) {
   const [serviceName, setServiceName] = useState("");
   const [body, setBody] = useState("");
   const [result, setResult] = useState("");
+  const [error, setError] = useState("");
   const send = useMutation({
     mutationFn: async () =>
       await api.bulkMessageInstitution({ institution, serviceName, body }),
     onSuccess: (r) => {
-      setResult(`Sent to ${r.notified} waiting citizen${r.notified === 1 ? "" : "s"}. Each one got it on SMS, WhatsApp, and in their application thread.`);
+      setResult(
+        `Recorded in this device store for ${r.notified} waiting citizen${r.notified === 1 ? "" : "s"} of ${institution}. Live bulk sending to citizen phones needs a backend endpoint that does not exist yet, so do not rely on this reaching citizens today. Use the direct message on each application for anything urgent.`,
+      );
       setBody("");
     },
+    onError: (e) =>
+      setError(e instanceof Error ? e.message : "The bulk message could not be recorded."),
   });
   const services = servicesForMinistry(
     MINISTRIES.find((m) => m.name === institution)?.id ?? "",
@@ -17150,8 +17578,10 @@ function BulkMessageTool({ institution }: { institution: string }) {
       </h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Office closed for a holiday, a system delay, a new collection day:
-        write it once and every citizen waiting on this institution hears
-        it, under their own tracking number.
+        write it once for every citizen waiting on {institution}. Honest
+        limit: there is no backend bulk sending endpoint yet, so this is
+        recorded on this device only and does not reach citizen phones
+        today. Codes and passwords never belong in a bulk message.
       </p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
@@ -17174,15 +17604,31 @@ function BulkMessageTool({ institution }: { institution: string }) {
       <div className="mt-3">
         <PrimaryButton
           onClick={() => {
-            if (body.trim().length >= 5) send.mutate();
+            setResult("");
+            setError("");
+            if (body.trim().length < 5) {
+              setError("Write the update in plain words first.");
+              return;
+            }
+            const secrets = messageSecretProblems(body);
+            if (secrets.length > 0) {
+              setError(secrets[0] ?? "Remove the code or password from the message.");
+              return;
+            }
+            send.mutate();
           }}
           disabled={send.isPending}
         >
-          Send to everyone waiting
+          Record bulk message on this device
         </PrimaryButton>
       </div>
       {result ? (
-        <p className="mt-2 text-sm font-semibold text-[var(--text)]">{result}</p>
+        <p role="status" className="mt-2 text-sm font-semibold text-[var(--text)]">{result}</p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="mt-2 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {error}
+        </p>
       ) : null}
     </div>
   );
@@ -18748,7 +19194,7 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
         {tab === "inbox" ? (
           <div className="mt-4 space-y-5">
             <OfficerWorkList institution={ministry.name} />
-            <ReadyQueue institution={ministry.name} />
+            <PickupDesk institution={ministry.name} />
             <div className="space-y-3">
               {mine.length > 0 ? (
                 mine.map((a: ApplicationT) => <InstitutionRow key={a.id} app={a} />)
@@ -18805,12 +19251,20 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
         ) : null}
         {tab === "payments" ? (
           <div className="mt-4 space-y-3">
-            <p className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--text)]">
-              Confirmed total for {ministry.name}:{" "}
-              <strong>${pays.data?.total_confirmed ?? 0}</strong>. This view
-              shows only this institution's payments, separate from every
-              other ministry.
-            </p>
+            {pays.isSuccess ? (
+              <p className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--text)]">
+                Confirmed total for {ministry.name}:{" "}
+                <strong>${pays.data?.total_confirmed ?? 0}</strong>. This view
+                shows only this institution's payments, separate from every
+                other ministry.
+              </p>
+            ) : (
+              <p role="alert" className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm font-semibold text-[var(--text)]">
+                {pays.isError
+                  ? "Payments could not be loaded, so no confirmed total is claimed for this institution."
+                  : "Loading payments. The confirmed total is shown once the real payments have loaded, never as zero first."}
+              </p>
+            )}
             {(pays.data?.payments ?? []).map((p) => (
               <div key={p.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--text)]">
                 {p.method}, ${p.amount}, application {p.application_ref},
@@ -18818,7 +19272,7 @@ function InstitutionPortalPage({ ministryId, profile }: { ministryId: string; pr
                 {fmtDate(p.created_at)}
               </div>
             ))}
-            {(pays.data?.payments ?? []).length === 0 ? (
+            {pays.isSuccess && (pays.data?.payments ?? []).length === 0 ? (
               <p className="text-sm text-[var(--dim)]">No payments yet.</p>
             ) : null}
           </div>
@@ -22369,6 +22823,25 @@ function InstitutionRowExtras({ app }: { app: ApplicationT }) {
   const [deadline, setDeadline] = useState("");
   const [directMsg, setDirectMsg] = useState("");
   const [done, setDone] = useState("");
+  const [formError, setFormError] = useState("");
+  const [correctionItems, setCorrectionItems] = useState<string[]>([]);
+  const [correctionDeadline, setCorrectionDeadline] = useState("");
+  const templates = useQuery({
+    queryKey: ["templates", app.institution],
+    queryFn: () => api.listReplyTemplates({ institution: app.institution }),
+  });
+  const requirements = serviceById(app.service_id)?.requirements ?? [];
+  const todayIso = (() => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  })();
+  const correction = correctionRequestDraft({
+    app,
+    missingItems: correctionItems,
+    deadlineIso: correctionDeadline,
+    todayIso,
+  });
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["institution-apps"] });
     void queryClient.invalidateQueries({ queryKey: ["all-apps"] });
@@ -22380,27 +22853,62 @@ function InstitutionRowExtras({ app }: { app: ApplicationT }) {
       setDone("Receipt confirmed. The citizen can see it now.");
       invalidate();
     },
+    onError: (e) =>
+      setFormError(e instanceof Error ? e.message : "Receipt could not be confirmed."),
   });
   const moreInfo = useMutation({
-    mutationFn: async () =>
-      await api.requestMoreInfo({ id: app.id, missing, deadline, officerName }),
+    mutationFn: async (v: { missing: string; deadline: string }) =>
+      await api.requestMoreInfo({ id: app.id, missing: v.missing, deadline: v.deadline, officerName }),
     onSuccess: () => {
-      setDone("Sent. The citizen has the exact list of what is missing, and the deadline.");
+      setDone("Correction request sent. The citizen has the exact list of what is missing, and the deadline, on this tracking number.");
       setMissing("");
       setDeadline("");
+      setCorrectionItems([]);
+      setCorrectionDeadline("");
       invalidate();
     },
+    onError: (e) =>
+      setFormError(e instanceof Error ? e.message : "The correction request could not be sent."),
   });
   const direct = useMutation({
     mutationFn: async () =>
       await api.sendInstitutionMessage({ applicationId: app.id, body: directMsg }),
     onSuccess: () => {
-      setDone("Message sent directly to the citizen, by email and SMS, under this tracking number.");
+      setDone("Message sent to the citizen on this application thread, under this tracking number. Email and SMS delivery are not claimed here.");
       setDirectMsg("");
       void queryClient.invalidateQueries({ queryKey: ["app-messages", app.id] });
       void queryClient.invalidateQueries({ queryKey: ["messages"] });
     },
+    onError: (e) =>
+      setFormError(e instanceof Error ? e.message : "The message could not be sent."),
   });
+  const sendDirect = () => {
+    setDone("");
+    setFormError("");
+    if (directMsg.trim().length < 3) {
+      setFormError("Write the message in plain words first.");
+      return;
+    }
+    const secrets = messageSecretProblems(directMsg, app);
+    if (secrets.length > 0) {
+      setFormError(secrets[0] ?? "Remove the code from the message before sending.");
+      return;
+    }
+    direct.mutate();
+  };
+  const pickTemplate = (id: string) => {
+    setFormError("");
+    const template = (templates.data?.templates ?? []).find(
+      (t) => String(t.id) === id,
+    );
+    if (!template) return;
+    const filled = fillTemplateForCase(template, app);
+    if (!filled.ok) {
+      setFormError(filled.message);
+      return;
+    }
+    setDirectMsg(filled.body);
+  };
   return (
     <div className="mt-3 space-y-3 border-t border-[var(--border)] pt-3">
       {app.status === "Released to institution" ? (
@@ -22420,27 +22928,135 @@ function InstitutionRowExtras({ app }: { app: ApplicationT }) {
         </summary>
         <div className="mt-3 space-y-4">
           <div>
+            <FieldLabel htmlFor={`tpl-pick-${app.id}`}>
+              Start from a {app.institution} template (kept on this device)
+            </FieldLabel>
+            <select
+              id={`tpl-pick-${app.id}`}
+              className={inputCls}
+              value=""
+              disabled={!templates.isSuccess}
+              onChange={(e) => pickTemplate(e.target.value)}
+            >
+              <option value="">
+                {templates.isSuccess
+                  ? "Choose a template, then adjust it below"
+                  : templates.isError
+                    ? "Templates could not be loaded"
+                    : "Loading templates"}
+              </option>
+              {(templates.data?.templates ?? [])
+                .filter((t) => t.institution === app.institution)
+                .map((t) => (
+                  <option key={t.id} value={t.id}>{t.title}</option>
+                ))}
+            </select>
+          </div>
+          <div>
             <FieldLabel htmlFor={`dm-${app.id}`}>Direct message to the citizen (way forward, pickup day)</FieldLabel>
             <textarea id={`dm-${app.id}`} {...FIELDS.sendInstitutionMessage.body} className={inputCls} rows={2} value={directMsg}
               onChange={(e) => setDirectMsg(e.target.value)}
               placeholder="For example: Your passport is being printed. Come for biometrics on Tuesday at 10 AM with your old passport." />
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Only this case, only {app.institution}. Never put a pickup
+              code, consent code, password or PIN in a message.
+            </p>
             <div className="mt-2">
               <LiberianReplyChips onPick={setDirectMsg} />
             </div>
             <div className="mt-2">
+              <GhostButton onClick={sendDirect} disabled={direct.isPending}>
+                Send direct message
+              </GhostButton>
+            </div>
+          </div>
+          <div className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <p className="text-sm font-bold text-[var(--text)]">
+              Automatic correction request
+            </p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Tick what is missing from the real {app.service_name}{" "}
+              requirements and pick a deadline. PortaGov composes the exact
+              citizen wording for you to read before sending. Sending moves
+              this case to More information needed.
+            </p>
+            {requirements.length > 0 ? (
+              <fieldset className="mt-2">
+                <legend className="text-sm font-bold text-[var(--text)]">
+                  What is missing or must be corrected
+                </legend>
+                <div className="mt-1 space-y-1.5">
+                  {requirements.map((req) => (
+                    <label key={req} className="flex items-start gap-2 text-sm text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        className="mt-1 h-5 w-5"
+                        checked={correctionItems.includes(req)}
+                        onChange={(e) =>
+                          setCorrectionItems(
+                            e.target.checked
+                              ? [...correctionItems, req]
+                              : correctionItems.filter((r) => r !== req),
+                          )
+                        }
+                      />
+                      <span>{req}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            ) : (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                No service requirements are listed for this service, so use
+                the manual missing list below instead.
+              </p>
+            )}
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <FieldLabel htmlFor={`corr-deadline-${app.id}`}>Correction deadline</FieldLabel>
+                <input
+                  id={`corr-deadline-${app.id}`}
+                  type="date"
+                  className={inputCls}
+                  value={correctionDeadline}
+                  min={todayIso}
+                  onChange={(e) => setCorrectionDeadline(e.target.value)}
+                />
+              </div>
+              <div>
+                <p className="mb-1 block text-sm font-semibold text-[var(--text)]">
+                  Exact words the citizen receives
+                </p>
+                <p className="rounded-lg bg-[var(--surface)] p-2 text-sm text-[var(--text)]">
+                  {correction.ok
+                    ? correction.message
+                    : "Tick a missing item and pick a deadline to compose the request."}
+                </p>
+              </div>
+            </div>
+            <div className="mt-3">
               <GhostButton
                 onClick={() => {
-                  if (directMsg.trim().length >= 3) direct.mutate();
+                  setDone("");
+                  setFormError("");
+                  if (!correction.ok) {
+                    setFormError(correction.message);
+                    return;
+                  }
+                  moreInfo.mutate({
+                    missing: correction.missing,
+                    deadline: correction.deadline,
+                  });
                 }}
-                disabled={direct.isPending}
+                disabled={moreInfo.isPending}
               >
-                Send direct message
+                Send automatic correction request
               </GhostButton>
             </div>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <FieldLabel htmlFor={`mi-${app.id}`}>We need more information: exactly what is missing</FieldLabel>
+              <FieldLabel htmlFor={`mi-${app.id}`}>Manual list: exactly what is missing</FieldLabel>
               <input id={`mi-${app.id}`} {...FIELDS.requestMoreInfo.missing} className={inputCls} value={missing}
                 onChange={(e) => setMissing(e.target.value)}
                 placeholder="For example: a clearer copy of your birth certificate" />
@@ -22454,7 +23070,18 @@ function InstitutionRowExtras({ app }: { app: ApplicationT }) {
           </div>
           <GhostButton
             onClick={() => {
-              if (missing.trim().length >= 5 && deadline.trim().length >= 4) moreInfo.mutate();
+              setDone("");
+              setFormError("");
+              if (missing.trim().length < 5 || deadline.trim().length < 4) {
+                setFormError("Write exactly what is missing and give a deadline.");
+                return;
+              }
+              const secrets = messageSecretProblems(`${missing} ${deadline}`, app);
+              if (secrets.length > 0) {
+                setFormError(secrets[0] ?? "Remove the code before sending.");
+                return;
+              }
+              moreInfo.mutate({ missing, deadline });
             }}
             disabled={moreInfo.isPending}
           >
@@ -22466,8 +23093,13 @@ function InstitutionRowExtras({ app }: { app: ApplicationT }) {
         </div>
       </details>
       {done ? (
-        <p className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+        <p role="status" className="rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
           {done}
+        </p>
+      ) : null}
+      {formError ? (
+        <p role="alert" className="rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {formError}
         </p>
       ) : null}
     </div>
