@@ -48,7 +48,7 @@
 // falls back to the local action, and the code says so where it does.
 
 import { Actions } from "./actions";
-import { canAccessScope, officerFailClosed, sessionKeyForScope, stripDemoCode, tokenKeyForScope, type OfficerScope } from "./officerScope";
+import { canAccessScope, officerFailClosed, resolveAuditReadScope, sessionKeyForScope, stripDemoCode, tokenKeyForScope, type OfficerScope } from "./officerScope";
 import { parseProfileActivity } from "./citizenQuality";
 
 const DIRECT_API =
@@ -2539,13 +2539,32 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
   },
 
   async listAuditLog(args: any) {
-    requireOfficerScope("platform");
+    /* Item 32: the caller scope decides the read. Institution
+       scope reads with the institution token, pinned to the
+       session institution whatever the caller asked for, and a
+       session with no institution fails closed rather than
+       aiming the token at a caller named institution. Platform
+       scope is the console reading with the platform token; an
+       institution session never hijacks it. No scope, no read.
+       If the backend refuses the officer token, the error stands
+       and the screen claims no trail. */
+    const instSession = readStaffSession("institution");
+    const resolved = resolveAuditReadScope(
+      args?.scope,
+      args?.institution,
+      instSession?.institution,
+    );
+    if (!resolved) {
+      throw officerFailClosed(args?.scope === "institution" ? "institution" : "platform");
+    }
+    const { scope, pinnedInstitution } = resolved;
+    requireOfficerScope(scope);
     try {
       const q = new URLSearchParams();
-      if (args?.institution) q.set("institution", args.institution);
+      if (pinnedInstitution) q.set("institution", pinnedInstitution);
       if (args?.limit) q.set("limit", String(args.limit));
       const qs = q.toString();
-      const res = await staffApiCall(`/api/admin/audit${qs ? `?${qs}` : ""}`, {});
+      const res = await staffApiCall(`/api/admin/audit${qs ? `?${qs}` : ""}`, {}, scope);
       const rows = staffRows(res, "entries");
       const entries = rows
         .map((r: any, i: number) => ({
@@ -2556,11 +2575,11 @@ export const remote: Record<string, (args: any) => Promise<any>> = {
           application_ref: String(r.application_ref || r.reference || ""),
           created_at: String(r.created_at || r.createdAt || new Date().toISOString()),
         }))
-        .filter((e: any) => !args?.institution || e.institution === args.institution);
+        .filter((e: any) => !pinnedInstitution || e.institution === pinnedInstitution);
       return { entries };
     } catch (e: any) {
       if (isAuthError(e)) throw e;
-      throw officerFailClosed("platform");
+      throw officerFailClosed(scope);
     }
   },
 

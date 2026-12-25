@@ -7561,6 +7561,7 @@ ${args.text}`,
     description:
       "Staff audit: who did what at an institution, newest first, so every status change and message has a name on it.",
     request: z.object({
+      scope: z.enum(["institution", "platform"]).optional(),
       institution: z.string().trim().max(120).default(""),
       limit: z.number().int().positive().max(100).default(50),
     }),
@@ -7585,7 +7586,7 @@ ${args.text}`,
         .limit(args.limit);
       return {
         entries: rows
-          .filter((r) => !args.institution || r.institution === args.institution)
+          .filter((r) => args.scope === "institution" ? Boolean(args.institution) && r.institution === args.institution : !args.institution || r.institution === args.institution)
           .map((r) => ({
             id: r.id,
             institution: r.institution,

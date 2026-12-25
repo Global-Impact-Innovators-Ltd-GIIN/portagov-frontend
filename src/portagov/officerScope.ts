@@ -28,3 +28,35 @@ export function officerFailClosed(scope: OfficerScope): Error & { status: number
   err.status = 401;
   return err;
 }
+
+export interface AuditReadScope {
+  scope: OfficerScope;
+  pinnedInstitution: string;
+}
+
+/** Who may read the audit trail, decided by the caller scope.
+    Institution scope requires a session institution and is
+    pinned to it: the caller institution is ignored, so the
+    institution token can never be aimed at another institution,
+    and a session with no institution fails closed instead of
+    falling back to whatever the caller passed. Platform scope
+    is the console reading with the platform token, filtered to
+    the caller institution or every institution when empty, and
+    an institution session never hijacks it. No scope, no read. */
+export function resolveAuditReadScope(
+  requestedScope: unknown,
+  requestedInstitution: unknown,
+  sessionInstitution: unknown,
+): AuditReadScope | null {
+  if (requestedScope === "institution") {
+    const pinnedInstitution = String(sessionInstitution || "").trim();
+    return pinnedInstitution ? { scope: "institution", pinnedInstitution } : null;
+  }
+  if (requestedScope === "platform") {
+    return {
+      scope: "platform",
+      pinnedInstitution: String(requestedInstitution || "").trim(),
+    };
+  }
+  return null;
+}
