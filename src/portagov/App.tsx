@@ -46,6 +46,7 @@ import { ACCESS_OPTIONS, certificateDownloadName, certificateDownloadText, certi
 import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMessage, messageSender, inboxMessageMatches, complaintEscalation, type InboxFilter } from "./citizenTracking";
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { CONSOLE_ITEMS, automationRuleProblems, bannerState, countyCareBoard, fraudReviewFlags, helpDeskQueue, institutionGoLiveReadiness, messageTemplateProblems, paymentReconciliation, publicReport, releaseReadiness, resolveFeatureSwitch, serviceLifecycleTransition, trainingGate } from "./consoleControl";
+import { AGENT_ITEMS, agentAuditSummary, agentReadiness, assistedSessionProblems, cashReconciliation, offlineQueueState } from "./agentCentre";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
   SafeAreaTopScrim,
@@ -12128,6 +12129,246 @@ function HelpPage({ profile }: { profile: ProfileT | null }) {
 
 /* ---------- county service centre mode (walk-in, officer helps on the spot) ---------- */
 
+type AgentCashDraft = { receipt_ref: string; application_ref: string; amount: number; received_at: number; status: string };
+type AgentQueueDraft = { idempotency_key: string; payload_hash: string; state: string; label: string };
+type AgentAuditDraft = { agent_id: number; consent_recorded: boolean; application_ref: string; at: number };
+
+function readAgentDrafts<T>(key: string): T[] {
+  try {
+    const raw = storage.get(key);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function AgentCentrePanel({ agent }: { agent: AgentT | null }) {
+  const readiness = agent ? agentReadiness(agent, Date.now()) : null;
+  const [cashDrafts, setCashDrafts] = useState<AgentCashDraft[]>(() => readAgentDrafts("portagov-agent-cash-drafts-v1"));
+  const [cashApproved, setCashApproved] = useState(false);
+  const [receiptRef, setReceiptRef] = useState("");
+  const [cashAppRef, setCashAppRef] = useState("");
+  const [cashAmount, setCashAmount] = useState("");
+  const [cashResult, setCashResult] = useState("");
+  const [queueDrafts, setQueueDrafts] = useState<AgentQueueDraft[]>(() => readAgentDrafts("portagov-agent-offline-queue-v1"));
+  const [queueLabel, setQueueLabel] = useState("");
+  const [queueNote, setQueueNote] = useState("");
+  const [queueResult, setQueueResult] = useState("");
+  const [auditDrafts, setAuditDrafts] = useState<AgentAuditDraft[]>(() => readAgentDrafts("portagov-agent-audit-drafts-v1"));
+  const dayStart = new Date();
+  dayStart.setHours(0, 0, 0, 0);
+  const cashToday = cashReconciliation(cashDrafts, cashApproved, dayStart.getTime(), dayStart.getTime() + 86400000);
+  const queueState = offlineQueueState(queueDrafts);
+  const audit = agent ? agentAuditSummary(auditDrafts, agent.id) : null;
+  const detailCls = "rounded-lg bg-[var(--surface-alt)] p-3";
+  const summaryCls = "cursor-pointer text-sm font-bold text-[var(--text)]";
+  const smallCls = "mt-1 text-sm leading-relaxed text-[var(--dim)]";
+  const checkCls = "flex items-start gap-2 text-sm font-semibold text-[var(--text)]";
+  const resultCls = "mt-3 rounded-lg bg-[var(--surface)] p-3 text-sm font-semibold text-[var(--text)]";
+  const saveCash = (next: AgentCashDraft[]) => {
+    setCashDrafts(next);
+    storage.set("portagov-agent-cash-drafts-v1", JSON.stringify(next));
+  };
+  const saveQueue = (next: AgentQueueDraft[]) => {
+    setQueueDrafts(next);
+    storage.set("portagov-agent-offline-queue-v1", JSON.stringify(next));
+  };
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">Agent and county centre</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Registration, consent, cash, offline work and audit, with honest wiring.
+        A device draft stays on this device and is never shown as submitted,
+        settled or approved. Backend still needed where a card says so.
+      </p>
+      {readiness ? (
+        <p className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {readiness.ready
+            ? "Agent verification evidence is complete."
+            : "Agent verification evidence still needed, so assisted submit is closed: " + readiness.blockers.join(" ")}
+        </p>
+      ) : null}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {AGENT_ITEMS.map((i) => (
+          <div key={i.item} className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-bold text-[var(--text)]">{i.title}</p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text)]">{i.wiring}</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">{i.note}</p>
+          </div>
+        ))}
+      </div>
+      {!agent ? (
+        <p className="mt-3 text-sm font-semibold text-[var(--text)]">
+          Sign in as a registered agent below to use the cash, offline queue and audit device drafts.
+        </p>
+      ) : (
+        <div className="mt-4 space-y-3">
+          <details className={detailCls}>
+            <summary className={summaryCls}>48. Cash receipting device draft</summary>
+            <p className={smallCls}>
+              Receipts stay on this device until a backend endpoint exists.
+              Nothing here settles money or proves cash was approved.
+            </p>
+            <label className={checkCls + " mt-3"}>
+              <input type="checkbox" checked={cashApproved} onChange={(e) => setCashApproved(e.target.checked)} />
+              PortaGov approved cash receipting for this centre, recorded by PortaGov.
+            </label>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div>
+                <FieldLabel htmlFor="agent-cash-receipt">Receipt reference</FieldLabel>
+                <input id="agent-cash-receipt" className={inputCls} value={receiptRef} onChange={(e) => setReceiptRef(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel htmlFor="agent-cash-application">Application tracking number</FieldLabel>
+                <input id="agent-cash-application" className={inputCls} value={cashAppRef} onChange={(e) => setCashAppRef(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel htmlFor="agent-cash-amount">Amount received USD</FieldLabel>
+                <input id="agent-cash-amount" type="number" min="0" step="0.01" className={inputCls} value={cashAmount} onChange={(e) => setCashAmount(e.target.value)} />
+              </div>
+            </div>
+            <div className="mt-3">
+              <PrimaryButton
+                onClick={() => {
+                  const candidate: AgentCashDraft = {
+                    receipt_ref: receiptRef.trim(),
+                    application_ref: cashAppRef.trim(),
+                    amount: cashAmount.trim() === "" ? NaN : Number(cashAmount),
+                    received_at: Date.now(),
+                    status: "received",
+                  };
+                  const check = cashReconciliation([...cashDrafts, candidate], cashApproved, dayStart.getTime(), dayStart.getTime() + 86400000);
+                  if (!check.ok) {
+                    setCashResult("Refused, nothing saved: " + check.problems.join(" "));
+                    return;
+                  }
+                  saveCash([...cashDrafts, candidate]);
+                  setReceiptRef("");
+                  setCashAppRef("");
+                  setCashAmount("");
+                  setCashResult("Saved on this device only. Today total USD " + String(check.total) + " across " + String(check.count) + " receipt or receipts. Backend settlement still needed.");
+                }}
+              >
+                Add cash receipt draft
+              </PrimaryButton>
+            </div>
+            {cashDrafts.length > 0 ? (
+              <ul className="mt-3 space-y-2 text-sm text-[var(--text)]">
+                {cashDrafts.map((r) => (
+                  <li key={r.receipt_ref} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface)] p-3">
+                    <span>Receipt {r.receipt_ref}, application {r.application_ref}, USD {r.amount}, device draft.</span>
+                    <button type="button" className="font-bold underline" onClick={() => saveCash(cashDrafts.filter((x) => x.receipt_ref !== r.receipt_ref))}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <p className={smallCls}>
+              {cashToday.ok
+                ? "Today on this device: USD " + String(cashToday.total) + " across " + String(cashToday.count) + " receipt or receipts."
+                : "Today cannot be reconciled yet: " + cashToday.problems.join(" ")}
+            </p>
+            {cashResult ? <p role="status" className={resultCls}>{cashResult}</p> : null}
+          </details>
+
+          <details className={detailCls}>
+            <summary className={summaryCls}>49. Offline county queue device draft</summary>
+            <p className={smallCls}>
+              Queued work stays on this device and is never shown as submitted.
+              Sync still needs a backend endpoint, so there is no sync button here.
+            </p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <FieldLabel htmlFor="agent-queue-label">Citizen or application label</FieldLabel>
+                <input id="agent-queue-label" className={inputCls} value={queueLabel} onChange={(e) => setQueueLabel(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel htmlFor="agent-queue-note">Work waiting to sync</FieldLabel>
+                <input id="agent-queue-note" className={inputCls} value={queueNote} onChange={(e) => setQueueNote(e.target.value)} />
+              </div>
+            </div>
+            <div className="mt-3">
+              <PrimaryButton
+                onClick={() => {
+                  const label = queueLabel.trim();
+                  const note = queueNote.trim();
+                  let hash = 0;
+                  for (const ch of label + "|" + note) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+                  const candidate: AgentQueueDraft = {
+                    idempotency_key: "device-" + label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+                    payload_hash: "device-hash-" + hash.toString(16),
+                    state: "queued",
+                    label,
+                  };
+                  if (!label || !note) {
+                    setQueueResult("Refused, nothing saved: name the citizen or application and the work waiting to sync.");
+                    return;
+                  }
+                  const check = offlineQueueState([...queueDrafts, candidate]);
+                  if (!check.ok) {
+                    setQueueResult("Refused, nothing saved: " + check.problems.join(" "));
+                    return;
+                  }
+                  saveQueue([...queueDrafts, candidate]);
+                  setQueueLabel("");
+                  setQueueNote("");
+                  setQueueResult("Queued on this device only, not submitted. " + String(check.ready) + " item or items ready to sync when a backend endpoint exists.");
+                }}
+              >
+                Add to offline queue draft
+              </PrimaryButton>
+            </div>
+            {queueDrafts.length > 0 ? (
+              <ul className="mt-3 space-y-2 text-sm text-[var(--text)]">
+                {queueDrafts.map((q) => (
+                  <li key={q.idempotency_key} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface)] p-3">
+                    <span>{q.label}: queued on this device, not submitted.</span>
+                    <button type="button" className="font-bold underline" onClick={() => saveQueue(queueDrafts.filter((x) => x.idempotency_key !== q.idempotency_key))}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <p className={smallCls}>
+              {queueState.ok
+                ? String(queueState.ready) + " queued item or items on this device, none submitted."
+                : "Queue cannot be checked: " + queueState.problems.join(" ")}
+            </p>
+            {queueResult ? <p role="status" className={resultCls}>{queueResult}</p> : null}
+          </details>
+
+          <details className={detailCls}>
+            <summary className={summaryCls}>50. Agent audit device draft</summary>
+            <p className={smallCls}>
+              Assisted submits from this desk are logged on this device with the
+              agent name and consent record. Consent linked audit and suspension
+              records still need backend endpoints. Nothing suspends automatically.
+            </p>
+            {audit ? (
+              <p className={resultCls}>
+                {audit.linked} assisted case or cases linked to you on this device,{" "}
+                {audit.missingConsent} without a consent record.{" "}
+                {audit.suspensionReview
+                  ? "Suspension review is required by a person."
+                  : "No suspension review is triggered by this device draft."}
+                {audit.problems.length > 0 ? " " + audit.problems.join(" ") : ""}
+              </p>
+            ) : null}
+            <div className="mt-3">
+              <GhostButton onClick={() => setAuditDrafts(readAgentDrafts("portagov-agent-audit-drafts-v1"))}>
+                Refresh audit draft
+              </GhostButton>
+            </div>
+          </details>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CentrePage() {
   /* County agent mode: the helper must first sign in as a registered
      PortaGov agent, by name and phone, before they can apply for
@@ -12144,7 +12385,14 @@ function CentrePage() {
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [doneRef, setDoneRef] = useState("");
   const [error, setError] = useState("");
+  const [citizenConsent, setCitizenConsent] = useState(false);
+  const [consentAt, setConsentAt] = useState<number | null>(null);
+  const clearConsent = () => {
+    setCitizenConsent(false);
+    setConsentAt(null);
+  };
   const service = serviceById(serviceId);
+  const readiness = agent ? agentReadiness(agent, Date.now()) : null;
 
   const agents = useQuery({
     queryKey: ["agents"],
@@ -12155,6 +12403,7 @@ function CentrePage() {
     mutationFn: async () =>
       await api.agentSignIn({ agentId: Number(agentId), phone: agentPhone.trim() }),
     onSuccess: (r) => {
+      clearConsent();
       setAgent(r.agent);
       setAgentError("");
       if (r.agent.service_centre && OFFICES.includes(r.agent.service_centre)) {
@@ -12165,6 +12414,8 @@ function CentrePage() {
       setAgentError(e instanceof Error ? e.message : "Could not sign in as this agent."),
   });
   const signOutAgent = () => {
+    /* Consent ends on agent sign out, before anything else clears. */
+    clearConsent();
     setAgent(null);
     setAgentId("");
     setAgentPhone("");
@@ -12179,6 +12430,7 @@ function CentrePage() {
   const lookup = useMutation({
     mutationFn: async () => await api.findProfileByPhone({ phone: phone.trim() }),
     onSuccess: (r) => {
+      clearConsent();
       if (r.profile) {
         setCitizen(r.profile);
         setLookupMsg(`Found: ${r.profile.full_name}. Their saved profile will be used.`);
@@ -12192,7 +12444,27 @@ function CentrePage() {
   });
   const submit = useMutation({
     mutationFn: async () => {
+      if (!agent) throw new Error("The agent must sign in first.");
+      const readyNow = agentReadiness(agent, Date.now());
+      if (!readyNow.ready) {
+        throw new Error("Agent verification evidence still needed, so assisted submit is closed: " + readyNow.blockers.join(" "));
+      }
       if (!citizen || !service) throw new Error("Pick the citizen and the service first.");
+      if (!citizenConsent || consentAt === null) throw new Error("Citizen consent is required. The citizen must be present and agree to this assisted application.");
+      const sessionProblems = assistedSessionProblems(
+        {
+          agent_id: agent.id,
+          citizen_id: citizen.id,
+          citizen_present: true,
+          consent_given: citizenConsent,
+          consent_scope: "assisted application",
+          wallet_access_after_session: false,
+          started_at: consentAt,
+          ends_at: consentAt + 2 * 60 * 60 * 1000,
+        },
+        Date.now(),
+      );
+      if (sessionProblems.length > 0) throw new Error(sessionProblems.join(" "));
       for (const f of service.fields) {
         const err = dateFieldError(f, fieldValues[f.key] ?? "");
         if (err) throw new Error(err);
@@ -12219,7 +12491,17 @@ function CentrePage() {
         serviceFee: d.feeUsd,
       });
     },
-    onSuccess: (r) => setDoneRef(r.application.reference),
+    onSuccess: (r) => {
+      setDoneRef(r.application.reference);
+      if (agent) {
+        const drafts = readAgentDrafts<AgentAuditDraft>("portagov-agent-audit-drafts-v1");
+        storage.set(
+          "portagov-agent-audit-drafts-v1",
+          JSON.stringify([...drafts, { agent_id: agent.id, consent_recorded: true, application_ref: r.application.reference, at: Date.now() }]),
+        );
+      }
+      clearConsent();
+    },
     onError: (e) =>
       setError(e instanceof Error ? e.message : "Could not submit. Try again."),
   });
@@ -12240,6 +12522,8 @@ function CentrePage() {
         Nothing here is a side channel. The citizen's own contact details
         are recorded, so every update still reaches them.
       </p>
+
+      <AgentCentrePanel agent={agent} />
 
       {!agent ? (
         <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -12333,7 +12617,7 @@ function CentrePage() {
           <div className="min-w-56 flex-1">
             <FieldLabel htmlFor="ctr-phone">Citizen's phone number</FieldLabel>
             <input id="ctr-phone" {...FIELDS.findProfileByPhone.phone} className={inputCls} value={phone}
-              onChange={(e) => setPhone(e.target.value)} />
+              onChange={(e) => { setPhone(e.target.value); clearConsent(); }} />
           </div>
           <PrimaryButton type="submit" disabled={lookup.isPending}>
             Find the citizen
@@ -12354,6 +12638,7 @@ function CentrePage() {
               officerMode
               submitLabel="Save citizen profile"
               onSaved={(p) => {
+                clearConsent();
                 setCitizen(p);
                 setLookupMsg(`Profile saved for ${p.full_name}.`);
               }}
@@ -12371,7 +12656,7 @@ function CentrePage() {
           <div className="mt-3">
             <FieldLabel htmlFor="ctr-service">Service</FieldLabel>
             <select id="ctr-service" className={inputCls} value={serviceId}
-              onChange={(e) => setServiceId(e.target.value)}>
+              onChange={(e) => { setServiceId(e.target.value); clearConsent(); }}>
               {SERVICES.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}, {ministryById(s.ministryId).shortName}
@@ -12425,6 +12710,7 @@ function CentrePage() {
                   setFieldValues({});
                   setDoneRef("");
                   setError("");
+                  clearConsent();
                 }}
               >
                 Help the next person
@@ -12432,12 +12718,23 @@ function CentrePage() {
             </div>
           ) : (
             <div className="mt-4">
+              <label className="mb-3 flex items-start gap-2 text-sm font-semibold text-[var(--text)]">
+                <input type="checkbox" checked={citizenConsent} onChange={(e) => { setCitizenConsent(e.target.checked); setConsentAt(e.target.checked ? Date.now() : null); }} />
+                The citizen is present and consents to this assisted application only. Consent ends when the agent signs out, and the agent keeps no wallet access.
+              </label>
+              {readiness && !readiness.ready ? (
+                <p role="alert" className="mb-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+                  Assisted submit is closed until agent verification evidence is complete: {readiness.blockers.join(" ")}
+                </p>
+              ) : null}
               <PrimaryButton
                 onClick={() => {
                   setError("");
+                  if (!readiness?.ready) { setError("Agent verification evidence still needed, so assisted submit is closed."); return; }
+                  if (!citizenConsent) { setError("Citizen consent is required before submitting."); return; }
                   submit.mutate();
                 }}
-                disabled={submit.isPending}
+                disabled={submit.isPending || !citizenConsent || !readiness?.ready}
               >
                 {submit.isPending ? "Submitting..." : "Submit for the citizen"}
               </PrimaryButton>
