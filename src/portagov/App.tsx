@@ -48,6 +48,7 @@ import { logoMain, logoBadge, logoMark } from "./assets";
 import { CONSOLE_ITEMS, automationRuleProblems, bannerState, countyCareBoard, fraudReviewFlags, helpDeskQueue, institutionGoLiveReadiness, messageTemplateProblems, paymentReconciliation, publicReport, releaseReadiness, resolveFeatureSwitch, serviceLifecycleTransition, trainingGate } from "./consoleControl";
 import { AGENT_ITEMS, agentAuditSummary, agentReadiness, assistedSessionProblems, cashReconciliation, offlineQueueState } from "./agentCentre";
 import { APPROVED_INTERFACES, BUSINESS_ITEMS, bulkBatchPlan, complianceCalendar, financeExport, financePdf, organisationReadiness, serviceBusProblems } from "./businessCentre";
+import { DEVELOPER_ITEMS, GATEWAY_SCOPES, apiGatewayProblems, identityVerificationAnswer, integrationHealthBoard, paymentWebhookCheck, rateLimitDecision, staffStrongAuthReadiness } from "./developerCentre";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
   SafeAreaTopScrim,
@@ -8434,6 +8435,7 @@ function ConsoleControlCentrePanel({
       </div>
 
       <ServiceBusPanel />
+      <DeveloperCentrePanel />
 
       <div className="mt-5 space-y-3">
         <details className={detailCls}>
@@ -19327,6 +19329,414 @@ function ServiceBusPanel() {
             : "Refused: " + result.join(" ")}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/* ---------- developer, integration and staff security items 56 to 60 ---------- */
+
+function DeveloperCentrePanel() {
+  const [owner, setOwner] = useState("");
+  const [environment, setEnvironment] = useState("sandbox");
+  const [scope, setScope] = useState<string>(GATEWAY_SCOPES[0]);
+  const [rateLimit, setRateLimit] = useState("60");
+  const [usedThisMinute, setUsedThisMinute] = useState("0");
+  const [sandboxTested, setSandboxTested] = useState(false);
+  const [signedWebhooks, setSignedWebhooks] = useState(false);
+  const [gatewayApproved, setGatewayApproved] = useState(false);
+  const [gatewayResult, setGatewayResult] = useState<string[] | null>(null);
+
+  const [documentKind, setDocumentKind] = useState("passport");
+  const [consentRecorded, setConsentRecorded] = useState(false);
+  const [documentVerified, setDocumentVerified] = useState(false);
+  const [documentRevoked, setDocumentRevoked] = useState(false);
+  const [identityResult, setIdentityResult] = useState<string | null>(null);
+
+  const [webhookSigned, setWebhookSigned] = useState(false);
+  const [webhookSeen, setWebhookSeen] = useState<string[]>([]);
+  const [webhookResult, setWebhookResult] = useState<string | null>(null);
+
+  const [healthMinistry, setHealthMinistry] = useState("");
+  const [healthHours, setHealthHours] = useState("2");
+  const [healthFailures, setHealthFailures] = useState("0");
+  const [healthRetries, setHealthRetries] = useState("0");
+  const [healthResult, setHealthResult] = useState<string | null>(null);
+
+  const [authRole, setAuthRole] = useState("institution officer");
+  const [hasPasskey, setHasPasskey] = useState(false);
+  const [hasAuthenticator, setHasAuthenticator] = useState(false);
+  const [recoverySaved, setRecoverySaved] = useState(false);
+  const [accountActive, setAccountActive] = useState(false);
+  const [authResult, setAuthResult] = useState<string | null>(null);
+
+  const detailCls = "rounded-lg bg-[var(--surface-alt)] p-3";
+  const summaryCls = "cursor-pointer text-sm font-bold text-[var(--text)]";
+  const smallCls = "mt-1 text-sm leading-relaxed text-[var(--dim)]";
+  const checkCls = "flex items-start gap-2 text-sm font-semibold text-[var(--text)]";
+  const resultCls = "mt-3 rounded-lg bg-[var(--surface)] p-3 text-sm font-semibold text-[var(--text)]";
+
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Developer and integration centre
+      </h2>
+      <p className={smallCls}>
+        Items 56 to 60. Every checker below runs on this device, connects
+        nothing, issues no key, confirms no real document, settles no payment
+        and enrols no sign in method. Secret values and one time codes are
+        never asked for here. Where the backend has no endpoint yet, the card
+        says so plainly.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {DEVELOPER_ITEMS.map((i) => (
+          <div key={i.item} className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-bold text-[var(--text)]">
+              {i.item}. {i.title}
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text)]">{i.wiring}</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">{i.note}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-5 space-y-3">
+        <details className={detailCls}>
+          <summary className={summaryCls}>56. API gateway checker</summary>
+          <p className={smallCls}>
+            Keys are named by a public key id only. The live gateway, key
+            issuing and rate counting still need backend work.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="gw-owner">Ministry or organisation</FieldLabel>
+              <input id="gw-owner" className={inputCls} value={owner}
+                onChange={(e) => setOwner(e.target.value)} placeholder="Owner name" />
+            </div>
+            <div>
+              <FieldLabel htmlFor="gw-environment">Environment</FieldLabel>
+              <select id="gw-environment" className={inputCls} value={environment}
+                onChange={(e) => setEnvironment(e.target.value)}>
+                <option value="sandbox">Sandbox, made up data only</option>
+                <option value="production">Production, real cases</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="gw-scope">Approved scope</FieldLabel>
+              <select id="gw-scope" className={inputCls} value={scope}
+                onChange={(e) => setScope(e.target.value)}>
+                {GATEWAY_SCOPES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="gw-rate">Rate limit each minute</FieldLabel>
+              <input id="gw-rate" type="number" min="1" max="600" className={inputCls}
+                value={rateLimit} onChange={(e) => setRateLimit(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="gw-used">Requests already used this minute</FieldLabel>
+              <input id="gw-used" type="number" min="0" className={inputCls}
+                value={usedThisMinute} onChange={(e) => setUsedThisMinute(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={sandboxTested} onChange={(e) => setSandboxTested(e.target.checked)} />
+              The sandbox test is recorded. Production needs it first.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={signedWebhooks} onChange={(e) => setSignedWebhooks(e.target.checked)} />
+              Webhooks from PortaGov will be signed and checked.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={gatewayApproved} onChange={(e) => setGatewayApproved(e.target.checked)} />
+              PortaGov approval is recorded for one year at most.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const problems = apiGatewayProblems(
+                  {
+                    owner,
+                    environment,
+                    key_id: environment === "production" ? "pg_live_checked1" : "pg_sandbox_checked1",
+                    scopes: [scope],
+                    version: "v1",
+                    rate_limit_per_minute: rateLimit.trim() === "" ? NaN : Number(rateLimit),
+                    sandbox_tested: sandboxTested,
+                    signed_webhooks: signedWebhooks,
+                    purpose: "Ministry connection through the PortaGov gateway",
+                    approved_by: gatewayApproved ? "PortaGov approval recorded" : "",
+                    direct_database_access: false,
+                    key_expires_at: Date.now() + 180 * 86400000,
+                  },
+                  Date.now(),
+                );
+                const rate = rateLimitDecision(
+                  usedThisMinute.trim() === "" ? NaN : Number(usedThisMinute),
+                  rateLimit.trim() === "" ? NaN : Number(rateLimit),
+                );
+                setGatewayResult(rate.allowed ? problems : [...problems, rate.reason]);
+              }}
+            >
+              Check this gateway request
+            </PrimaryButton>
+          </div>
+          {gatewayResult ? (
+            <p role="status" className={resultCls}>
+              {gatewayResult.length === 0
+                ? "This request passes the checker and is within the rate limit. It is still not connected: the live gateway and key issuing need backend work and a PortaGov approval record."
+                : "Refused: " + gatewayResult.join(" ")}
+            </p>
+          ) : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>57. Identity verification checker</summary>
+          <p className={smallCls}>
+            The answer confirms document status only, never the full citizen
+            record. The live verification endpoint still needs backend work.
+          </p>
+          <div className="mt-3 max-w-sm">
+            <FieldLabel htmlFor="id-kind">Document kind</FieldLabel>
+            <select id="id-kind" className={inputCls} value={documentKind}
+              onChange={(e) => setDocumentKind(e.target.value)}>
+              <option value="passport">Passport</option>
+              <option value="birth certificate">Birth certificate</option>
+              <option value="national identity card">National identity card</option>
+            </select>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={consentRecorded} onChange={(e) => setConsentRecorded(e.target.checked)} />
+              Citizen consent or a legal basis is recorded for this check.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={documentVerified} onChange={(e) => setDocumentVerified(e.target.checked)} />
+              The document record is marked verified and in date.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={documentRevoked} onChange={(e) => setDocumentRevoked(e.target.checked)} />
+              The document was revoked.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const answer = identityVerificationAnswer(
+                  {
+                    requester: "Ministry checker on this device",
+                    document_kind: documentKind,
+                    document_reference: "checked on this device",
+                    purpose: "Confirm document status for a ministry service",
+                    consent_recorded: consentRecorded,
+                    citizen_record_scope: "least data",
+                  },
+                  {
+                    kind: documentKind,
+                    verified: documentVerified,
+                    status: documentVerified && !documentRevoked ? "verified" : "pending",
+                    revoked: documentRevoked,
+                    expires_at: Date.now() + 365 * 86400000,
+                  },
+                  Date.now(),
+                );
+                setIdentityResult(
+                  answer.ok
+                    ? "Answer: " + answer.status + ". Document kind: " + answer.documentKind + ". No name, date of birth, identity number, photo or address is returned."
+                    : "Refused: " + answer.problems.join(" "),
+                );
+              }}
+            >
+              Check document status only
+            </PrimaryButton>
+          </div>
+          {identityResult ? <p role="status" className={resultCls}>{identityResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>58. Payment webhook checker</summary>
+          <p className={smallCls}>
+            Signed, fresh and idempotent events only. Press the button twice:
+            the second press is the same event again and must be refused as a
+            duplicate. Real MoMo and Orange Money settlement is not live.
+          </p>
+          <div className="mt-3">
+            <label className={checkCls}>
+              <input type="checkbox" checked={webhookSigned} onChange={(e) => setWebhookSigned(e.target.checked)} />
+              The payment event is signed with hmac-sha256.
+            </label>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <PrimaryButton
+              onClick={() => {
+                const check = paymentWebhookCheck(
+                  {
+                    event_id: "checked-event-1",
+                    signed: webhookSigned,
+                    signature_algorithm: "hmac-sha256",
+                    payload_hash: "checked on this device",
+                    sent_at: Date.now(),
+                    billing_number: "checked billing number",
+                    amount: 25,
+                    expected_amount: 25,
+                    currency: "USD",
+                    expected_currency: "USD",
+                    status: "confirmed",
+                    provider: "MTN MoMo",
+                  },
+                  webhookSeen,
+                  Date.now(),
+                );
+                if (check.accept) setWebhookSeen([...webhookSeen, "checked-event-1"]);
+                setWebhookResult(
+                  check.accept
+                    ? "Accepted by the checker once. Nothing is settled: real payment settlement still needs backend and provider work."
+                    : "Refused: " + check.problems.join(" "),
+                );
+              }}
+            >
+              Check this payment event
+            </PrimaryButton>
+            <GhostButton
+              onClick={() => {
+                setWebhookSeen([]);
+                setWebhookResult("Checker memory cleared on this device. No payment record was changed.");
+              }}
+            >
+              Clear checker memory
+            </GhostButton>
+          </div>
+          {webhookResult ? <p role="status" className={resultCls}>{webhookResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>59. Integration health board</summary>
+          <p className={smallCls}>
+            Device draft. Type what a ministry connection last reported and the
+            board works out its state here. A live health feed still needs
+            backend work, so this claims no real connection state.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="health-ministry">Ministry</FieldLabel>
+              <input id="health-ministry" className={inputCls} value={healthMinistry}
+                onChange={(e) => setHealthMinistry(e.target.value)} placeholder="Ministry name" />
+            </div>
+            <div>
+              <FieldLabel htmlFor="health-hours">Hours since last success</FieldLabel>
+              <input id="health-hours" type="number" min="0" className={inputCls}
+                value={healthHours} onChange={(e) => setHealthHours(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="health-failures">Failures since last success</FieldLabel>
+              <input id="health-failures" type="number" min="0" className={inputCls}
+                value={healthFailures} onChange={(e) => setHealthFailures(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="health-retries">Waiting in the retry queue</FieldLabel>
+              <input id="health-retries" type="number" min="0" className={inputCls}
+                value={healthRetries} onChange={(e) => setHealthRetries(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const hours = healthHours.trim() === "" ? NaN : Number(healthHours);
+                const board = integrationHealthBoard(
+                  [
+                    {
+                      ministry: healthMinistry,
+                      interface_id: "application status",
+                      last_success_at:
+                        Number.isFinite(hours) && hours >= 0
+                          ? new Date(Date.now() - hours * 3600000).toISOString()
+                          : "cannot check",
+                      failures: healthFailures.trim() === "" ? NaN : Number(healthFailures),
+                      retry_queue: healthRetries.trim() === "" ? NaN : Number(healthRetries),
+                    },
+                  ],
+                  Date.now(),
+                );
+                const row = board.rows[0];
+                setHealthResult(
+                  board.ok && row
+                    ? row.ministry + " is " + row.state + " on this device draft. Failures " + String(row.failures) + ", retry queue " + String(row.retryQueue) + "."
+                    : "Cannot check: " + board.problems.join(" "),
+                );
+              }}
+            >
+              Work out connection health
+            </PrimaryButton>
+          </div>
+          {healthResult ? <p role="status" className={resultCls}>{healthResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>60. Passkeys and authenticator app checker</summary>
+          <p className={smallCls}>
+            For staff and institution officers. Never type a one time code or a
+            secret here. Enrolment and sign in checks still need backend work.
+          </p>
+          <div className="mt-3 max-w-sm">
+            <FieldLabel htmlFor="auth-role">Account kind</FieldLabel>
+            <select id="auth-role" className={inputCls} value={authRole}
+              onChange={(e) => setAuthRole(e.target.value)}>
+              <option value="institution officer">Institution officer</option>
+              <option value="staff">PortaGov staff</option>
+              <option value="platform administrator">Platform administrator</option>
+              <option value="citizen">Citizen</option>
+            </select>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={hasPasskey} onChange={(e) => setHasPasskey(e.target.checked)} />
+              A passkey is enrolled on a named device.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={hasAuthenticator} onChange={(e) => setHasAuthenticator(e.target.checked)} />
+              An authenticator app is enrolled.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={recoverySaved} onChange={(e) => setRecoverySaved(e.target.checked)} />
+              Recovery codes are saved somewhere safe, away from the phone.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={accountActive} onChange={(e) => setAccountActive(e.target.checked)} />
+              The account is active and in good standing.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const readiness = staffStrongAuthReadiness(
+                  {
+                    role: authRole,
+                    status: accountActive ? "active" : "pending",
+                    passkey_count: hasPasskey ? 1 : 0,
+                    authenticator_enrolled: hasAuthenticator,
+                    recovery_codes_recorded: recoverySaved,
+                    enrolled_at: Date.now() - 86400000,
+                    device_name: "Officer phone",
+                    two_factor: true,
+                  },
+                  Date.now(),
+                );
+                setAuthResult(
+                  readiness.ready
+                    ? "Strong sign in evidence is complete, with " + String(readiness.methods) + " method" + (readiness.methods === 1 ? "" : "s") + ". Enrolment itself still needs backend work before this can sign anyone in."
+                    : "Still needed: " + readiness.blockers.join(" "),
+                );
+              }}
+            >
+              Check strong sign in readiness
+            </PrimaryButton>
+          </div>
+          {authResult ? <p role="status" className={resultCls}>{authResult}</p> : null}
+        </details>
+      </div>
     </div>
   );
 }
