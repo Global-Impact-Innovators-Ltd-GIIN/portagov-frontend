@@ -49,6 +49,7 @@ import { CONSOLE_ITEMS, automationRuleProblems, bannerState, countyCareBoard, fr
 import { AGENT_ITEMS, agentAuditSummary, agentReadiness, assistedSessionProblems, cashReconciliation, offlineQueueState } from "./agentCentre";
 import { APPROVED_INTERFACES, BUSINESS_ITEMS, bulkBatchPlan, complianceCalendar, financeExport, financePdf, organisationReadiness, serviceBusProblems } from "./businessCentre";
 import { DEVELOPER_ITEMS, GATEWAY_SCOPES, apiGatewayProblems, identityVerificationAnswer, integrationHealthBoard, paymentWebhookCheck, rateLimitDecision, staffStrongAuthReadiness } from "./developerCentre";
+import { ROLE_PERMISSIONS as SECURITY_ROLE_PERMISSIONS, SECURITY_ITEMS_61_65, documentEncryptionReadiness, documentViewerHeaders, rolePermissionDecision, signedLinkDecision, tenantIsolationProof, twoStepSignInDecision, uploadScanDecision } from "./securityControls";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
   SafeAreaTopScrim,
@@ -8436,6 +8437,7 @@ function ConsoleControlCentrePanel({
 
       <ServiceBusPanel />
       <DeveloperCentrePanel />
+      <SecurityControlsPanel />
 
       <div className="mt-5 space-y-3">
         <details className={detailCls}>
@@ -19735,6 +19737,448 @@ function DeveloperCentrePanel() {
             </PrimaryButton>
           </div>
           {authResult ? <p role="status" className={resultCls}>{authResult}</p> : null}
+        </details>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- security items 61 to 65, wired checker panel ----------
+   Every checker below runs on this device and enforces nothing by
+   itself. The server must run the same rules on every request,
+   record tenant probes, hold encryption keys, scan uploads and send
+   viewer headers before any item can be called live. */
+
+function SecurityControlsPanel() {
+  const [accountKind, setAccountKind] = useState("platform_admin");
+  const [enrolledMethod, setEnrolledMethod] = useState("authenticator");
+  const [presentedMethod, setPresentedMethod] = useState("authenticator");
+  const [stepUpMinutes, setStepUpMinutes] = useState("");
+  const [stepUpMethod, setStepUpMethod] = useState("");
+  const [recoveryReused, setRecoveryReused] = useState(false);
+  const [passwordVerified, setPasswordVerified] = useState(false);
+  const [sensitiveAction, setSensitiveAction] = useState(false);
+  const [twoStepResult, setTwoStepResult] = useState<string | null>(null);
+
+  const [role, setRole] = useState("help_desk");
+  const [permission, setPermission] = useState("payment.refund_approve");
+  const [actorId, setActorId] = useState("");
+  const [ownerId, setOwnerId] = useState("");
+  const [actorTenant, setActorTenant] = useState("");
+  const [resourceTenant, setResourceTenant] = useState("");
+  const [secondPerson, setSecondPerson] = useState("");
+  const [grantApprover, setGrantApprover] = useState("");
+  const [grantHours, setGrantHours] = useState("2");
+  const [permissionResult, setPermissionResult] = useState<string | null>(null);
+
+  const [proofResult, setProofResult] = useState<string | null>(null);
+
+  const [algorithm, setAlgorithm] = useState("AES-256-GCM");
+  const [keyOutside, setKeyOutside] = useState(false);
+  const [privateStorage, setPrivateStorage] = useState(false);
+  const [publicUrl, setPublicUrl] = useState(false);
+  const [viewerSignIn, setViewerSignIn] = useState(false);
+  const [linkMinutes, setLinkMinutes] = useState("10");
+  const [viewAudit, setViewAudit] = useState(false);
+  const [encryptionResult, setEncryptionResult] = useState<string | null>(null);
+
+  const [fileName, setFileName] = useState("");
+  const [declaredType, setDeclaredType] = useState("");
+  const [sniffedType, setSniffedType] = useState("application/pdf");
+  const [fileSize, setFileSize] = useState("");
+  const [scanStatus, setScanStatus] = useState("pending");
+  const [scanEngine, setScanEngine] = useState("");
+  const [hashRecorded, setHashRecorded] = useState(false);
+  const [uploadResult, setUploadResult] = useState<string | null>(null);
+
+  const detailCls = "rounded-lg bg-[var(--surface-alt)] p-3";
+  const summaryCls = "cursor-pointer text-sm font-bold text-[var(--text)]";
+  const smallCls = "mt-1 text-sm leading-relaxed text-[var(--dim)]";
+  const checkCls = "flex items-start gap-2 text-sm font-semibold text-[var(--text)]";
+  const resultCls = "mt-3 rounded-lg bg-[var(--surface)] p-3 text-sm font-semibold text-[var(--text)]";
+  const methodOptions = ["authenticator", "passkey", "security_key", "sms_code", "email_code", "recovery_code"];
+  const permissionOptions = [
+    "case.read_own", "document.view_own", "case.read_tenant", "case.approve",
+    "document.view_tenant", "report.read_tenant", "payment.refund_approve",
+    "payment.reconcile", "service.publish", "content.publish", "ticket.read",
+  ];
+
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Security controls centre
+      </h2>
+      <p className={smallCls}>
+        Items 61 to 65. Every checker below is wired here and runs on this
+        device. It enforces nothing by itself: server enforcement on every
+        request is still needed before any item can be called live. Never type
+        a password, code, key or document content here.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {SECURITY_ITEMS_61_65.map((i) => (
+          <div key={i.item} className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-bold text-[var(--text)]">
+              {i.item}. {i.title}
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text)]">{i.wiring}</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">{i.note}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-5 space-y-3">
+        <details className={detailCls}>
+          <summary className={summaryCls}>61. Two step sign in checker</summary>
+          <p className={smallCls}>
+            A fresh step up must record which method was used. Platform
+            administrators need an authenticator, passkey or security key, and
+            recovery codes are single use.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sec-account-kind">Account kind</FieldLabel>
+              <select id="sec-account-kind" className={inputCls} value={accountKind} onChange={(e) => setAccountKind(e.target.value)}>
+                <option value="citizen">Citizen</option>
+                <option value="officer">Officer</option>
+                <option value="institution_admin">Institution administrator</option>
+                <option value="platform_admin">Platform administrator</option>
+                <option value="help_desk">Help desk</option>
+                <option value="agent">Agent</option>
+                <option value="auditor">Auditor</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-enrolled">Enrolled method</FieldLabel>
+              <select id="sec-enrolled" className={inputCls} value={enrolledMethod} onChange={(e) => setEnrolledMethod(e.target.value)}>
+                <option value="">None enrolled</option>
+                {methodOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-presented">Method presented now</FieldLabel>
+              <select id="sec-presented" className={inputCls} value={presentedMethod} onChange={(e) => setPresentedMethod(e.target.value)}>
+                <option value="">None presented</option>
+                {methodOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-stepup-minutes">Minutes since step up, blank if never</FieldLabel>
+              <input id="sec-stepup-minutes" type="number" min="0" className={inputCls} value={stepUpMinutes} onChange={(e) => setStepUpMinutes(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-stepup-method">Method the fresh step up used</FieldLabel>
+              <select id="sec-stepup-method" className={inputCls} value={stepUpMethod} onChange={(e) => setStepUpMethod(e.target.value)}>
+                <option value="">Not recorded</option>
+                {methodOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={passwordVerified} onChange={(e) => setPasswordVerified(e.target.checked)} />
+              Password already verified by the server.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={recoveryReused} onChange={(e) => setRecoveryReused(e.target.checked)} />
+              The recovery code was already used.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={sensitiveAction} onChange={(e) => setSensitiveAction(e.target.checked)} />
+              This is a sensitive action.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const decision = twoStepSignInDecision({
+                  accountKind,
+                  passwordVerified,
+                  enrolledMethods: enrolledMethod ? [enrolledMethod] : [],
+                  presentedMethod: presentedMethod || null,
+                  recoveryCodeAlreadyUsed: recoveryReused,
+                  minutesSinceStepUp: stepUpMinutes.trim() === "" ? null : Number(stepUpMinutes),
+                  stepUpMethod: stepUpMethod || null,
+                  stepUpRecoveryCodeAlreadyUsed: recoveryReused,
+                  sensitiveAction,
+                });
+                setTwoStepResult(
+                  decision.allowed
+                    ? "Allowed by the checker. Server sign in enforcement is still needed."
+                    : "Refused: " + decision.blockers.join(". ") + ".",
+                );
+              }}
+            >
+              Check two step sign in
+            </PrimaryButton>
+          </div>
+          {twoStepResult ? <p role="status" className={resultCls}>{twoStepResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>62. Role and permission checker</summary>
+          <p className={smallCls}>
+            Own bound access must prove the actor owns the resource. Money
+            approval cannot be granted by elevation to a non finance role.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sec-role">Role</FieldLabel>
+              <select id="sec-role" className={inputCls} value={role} onChange={(e) => setRole(e.target.value)}>
+                {Object.keys(SECURITY_ROLE_PERMISSIONS).map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-permission">Permission</FieldLabel>
+              <select id="sec-permission" className={inputCls} value={permission} onChange={(e) => setPermission(e.target.value)}>
+                {permissionOptions.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-actor">Actor id</FieldLabel>
+              <input id="sec-actor" className={inputCls} value={actorId} onChange={(e) => setActorId(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-owner">Resource owner id, for own bound access</FieldLabel>
+              <input id="sec-owner" className={inputCls} value={ownerId} onChange={(e) => setOwnerId(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-actor-tenant">Actor institution</FieldLabel>
+              <input id="sec-actor-tenant" className={inputCls} value={actorTenant} onChange={(e) => setActorTenant(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-resource-tenant">Resource institution</FieldLabel>
+              <input id="sec-resource-tenant" className={inputCls} value={resourceTenant} onChange={(e) => setResourceTenant(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-second">Second person id</FieldLabel>
+              <input id="sec-second" className={inputCls} value={secondPerson} onChange={(e) => setSecondPerson(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-grant-approver">Temporary grant approver, blank if no grant</FieldLabel>
+              <input id="sec-grant-approver" className={inputCls} value={grantApprover} onChange={(e) => setGrantApprover(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-grant-hours">Temporary grant total hours</FieldLabel>
+              <input id="sec-grant-hours" type="number" min="0" step="0.5" className={inputCls} value={grantHours} onChange={(e) => setGrantHours(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const now = Date.now();
+                const hours = grantHours.trim() === "" ? NaN : Number(grantHours);
+                const decision = rolePermissionDecision({
+                  role,
+                  actorId: actorId.trim(),
+                  permission,
+                  actorTenantId: actorTenant.trim() || null,
+                  resourceTenantId: resourceTenant.trim() || null,
+                  resourceOwnerId: ownerId.trim() || null,
+                  secondPersonId: secondPerson.trim() || null,
+                  temporaryGrant: grantApprover.trim()
+                    ? {
+                        permission,
+                        grantedTo: actorId.trim(),
+                        approvedBy: grantApprover.trim(),
+                        startsAt: new Date(now).toISOString(),
+                        expiresAt: new Date(now + hours * 3600000).toISOString(),
+                      }
+                    : null,
+                  now,
+                });
+                setPermissionResult(
+                  decision.allowed
+                    ? "Allowed by the checker via " + decision.via + ". Server enforcement on every request is still needed."
+                    : "Refused: " + decision.blockers.join(". ") + ".",
+                );
+              }}
+            >
+              Check this permission
+            </PrimaryButton>
+          </div>
+          {permissionResult ? <p role="status" className={resultCls}>{permissionResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>63. Tenant isolation proof</summary>
+          <p className={smallCls}>
+            Proof needs fresh server probes, recorded within thirty days, with
+            actor role and one server run identity. No probes are recorded on
+            this device, so no isolation is claimed here.
+          </p>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const proof = tenantIsolationProof([], Date.now());
+                setProofResult(
+                  proof.proven
+                    ? "Proven by recorded server probes."
+                    : "Not proven: " + proof.blockers.join(". ") + ". Backend probe recording is still needed.",
+                );
+              }}
+            >
+              Check recorded isolation proof
+            </PrimaryButton>
+          </div>
+          {proofResult ? <p role="status" className={resultCls}>{proofResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>64. Document encryption checker</summary>
+          <p className={smallCls}>
+            Tick only evidence recorded on the server. Signed viewing links live
+            fifteen minutes or less, and the viewer requires sign in.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sec-algorithm">Encryption algorithm recorded</FieldLabel>
+              <select id="sec-algorithm" className={inputCls} value={algorithm} onChange={(e) => setAlgorithm(e.target.value)}>
+                <option value="AES-256-GCM">AES-256-GCM</option>
+                <option value="XChaCha20-Poly1305">XChaCha20-Poly1305</option>
+                <option value="">Not recorded</option>
+                <option value="AES-128">AES-128</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-link-minutes">Signed link minutes</FieldLabel>
+              <input id="sec-link-minutes" type="number" min="0" className={inputCls} value={linkMinutes} onChange={(e) => setLinkMinutes(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={keyOutside} onChange={(e) => setKeyOutside(e.target.checked)} />
+              Encryption key is held outside the database.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={privateStorage} onChange={(e) => setPrivateStorage(e.target.checked)} />
+              Document storage is private.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={publicUrl} onChange={(e) => setPublicUrl(e.target.checked)} />
+              A public document address exists.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={viewerSignIn} onChange={(e) => setViewerSignIn(e.target.checked)} />
+              The document viewer requires sign in.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={viewAudit} onChange={(e) => setViewAudit(e.target.checked)} />
+              Document viewing is audit recorded.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const readiness = documentEncryptionReadiness({
+                  algorithm,
+                  keyHeldOutsideDatabase: keyOutside,
+                  privateStorage,
+                  publicUrlExists: publicUrl,
+                  viewerRequiresSignIn: viewerSignIn,
+                  signedLinkMinutes: linkMinutes.trim() === "" ? NaN : Number(linkMinutes),
+                  viewAuditRecorded: viewAudit,
+                });
+                const link = signedLinkDecision({
+                  expiresAt: new Date(Date.now() + (linkMinutes.trim() === "" ? NaN : Number(linkMinutes)) * 60000).toISOString(),
+                  now: Date.now(),
+                  purpose: "view",
+                  linkPurpose: "view",
+                  actorTenantId: actorTenant.trim() || null,
+                  documentTenantId: resourceTenant.trim() || null,
+                  actorIsOwner: !!actorId.trim() && actorId.trim() === ownerId.trim(),
+                });
+                setEncryptionResult(
+                  readiness.ready && link.allowed
+                    ? "Evidence passes the checker. Server storage, keys and viewer headers still need proof. Viewer headers required: " +
+                      Object.entries(documentViewerHeaders()).map(([k, v]) => k + ": " + v).join(", ") + "."
+                    : "Not ready: " + [...readiness.blockers, ...link.blockers].join(". ") + ".",
+                );
+              }}
+            >
+              Check encryption evidence
+            </PrimaryButton>
+          </div>
+          {encryptionResult ? <p role="status" className={resultCls}>{encryptionResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>65. Upload scanning checker</summary>
+          <p className={smallCls}>
+            Choose a file to fill its name, declared type and size. The sniffed
+            type and scan result are server evidence: anything short of a
+            recorded clean scan stays quarantined.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sec-upload-file">File to check</FieldLabel>
+              <input
+                id="sec-upload-file"
+                type="file"
+                className={inputCls}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  setFileName(f ? f.name : "");
+                  setDeclaredType(f ? f.type : "");
+                  setFileSize(f ? String(f.size) : "");
+                }}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-sniffed">Type read from file bytes on the server</FieldLabel>
+              <select id="sec-sniffed" className={inputCls} value={sniffedType} onChange={(e) => setSniffedType(e.target.value)}>
+                <option value="application/pdf">application/pdf</option>
+                <option value="image/jpeg">image/jpeg</option>
+                <option value="image/png">image/png</option>
+                <option value="image/webp">image/webp</option>
+                <option value="">Not recorded</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-scan-status">Scanner result recorded</FieldLabel>
+              <select id="sec-scan-status" className={inputCls} value={scanStatus} onChange={(e) => setScanStatus(e.target.value)}>
+                <option value="pending">Pending</option>
+                <option value="clean">Clean</option>
+                <option value="infected">Infected</option>
+                <option value="unavailable">Scanner unavailable</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sec-scan-engine">Scan engine recorded</FieldLabel>
+              <input id="sec-scan-engine" className={inputCls} value={scanEngine} onChange={(e) => setScanEngine(e.target.value)} />
+            </div>
+          </div>
+          {fileName ? (
+            <p className={smallCls}>
+              {fileName}, declared type {declaredType || "none"}, size {fileSize || "unknown"} bytes.
+            </p>
+          ) : null}
+          <label className={checkCls + " mt-3"}>
+            <input type="checkbox" checked={hashRecorded} onChange={(e) => setHashRecorded(e.target.checked)} />
+            The file hash is recorded on the server.
+          </label>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const decision = uploadScanDecision({
+                  fileName,
+                  declaredType,
+                  sniffedType,
+                  sizeBytes: fileSize.trim() === "" ? NaN : Number(fileSize),
+                  scanStatus,
+                  scanEngine,
+                  fileHashRecorded: hashRecorded,
+                });
+                setUploadResult(
+                  decision.state === "accepted"
+                    ? "Accepted by the checker. Server scanning and quarantine are still needed before this can accept real uploads."
+                    : decision.state + ": " + decision.blockers.join(". ") + ".",
+                );
+              }}
+            >
+              Check this upload
+            </PrimaryButton>
+          </div>
+          {uploadResult ? <p role="status" className={resultCls}>{uploadResult}</p> : null}
         </details>
       </div>
     </div>
