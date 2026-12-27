@@ -50,6 +50,7 @@ import { AGENT_ITEMS, agentAuditSummary, agentReadiness, assistedSessionProblems
 import { APPROVED_INTERFACES, BUSINESS_ITEMS, bulkBatchPlan, complianceCalendar, financeExport, financePdf, organisationReadiness, serviceBusProblems } from "./businessCentre";
 import { DEVELOPER_ITEMS, GATEWAY_SCOPES, apiGatewayProblems, identityVerificationAnswer, integrationHealthBoard, paymentWebhookCheck, rateLimitDecision, staffStrongAuthReadiness } from "./developerCentre";
 import { ROLE_PERMISSIONS as SECURITY_ROLE_PERMISSIONS, SECURITY_ITEMS_61_65, documentEncryptionReadiness, documentViewerHeaders, rolePermissionDecision, signedLinkDecision, tenantIsolationProof, twoStepSignInDecision, uploadScanDecision } from "./securityControls";
+import { SECURITY_ASSURANCE_ITEMS, AUDIT_ACTIONS, SECRET_STORES, abuseDefenceDecision, abuseDefenceReadiness, auditChainCheck, backupRestoreProof, evidenceNumber, evidenceTimestamp, nextAuditEntry, secretsDisciplineCheck, sessionSecurityCheck } from "./securityAssurance";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
   SafeAreaTopScrim,
@@ -8438,6 +8439,7 @@ function ConsoleControlCentrePanel({
       <ServiceBusPanel />
       <DeveloperCentrePanel />
       <SecurityControlsPanel />
+      <SecurityAssurancePanel />
 
       <div className="mt-5 space-y-3">
         <details className={detailCls}>
@@ -19737,6 +19739,473 @@ function DeveloperCentrePanel() {
             </PrimaryButton>
           </div>
           {authResult ? <p role="status" className={resultCls}>{authResult}</p> : null}
+        </details>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- advanced security items 66 to 70 ---------- */
+
+type AuditEntryT = NonNullable<ReturnType<typeof nextAuditEntry>["entry"]>;
+
+function SecurityAssurancePanel() {
+  const [auditAction, setAuditAction] = useState<string>(AUDIT_ACTIONS[0]);
+  const [auditEntries, setAuditEntries] = useState<AuditEntryT[]>([]);
+  const [auditResult, setAuditResult] = useState<string | null>(null);
+
+  const [failedAttempts, setFailedAttempts] = useState("");
+  const [requestsMinute, setRequestsMinute] = useState("");
+  const [botSignal, setBotSignal] = useState("none");
+  const [stuffingSignal, setStuffingSignal] = useState(false);
+  const [recoveryRecorded, setRecoveryRecorded] = useState(false);
+  const [abuseResult, setAbuseResult] = useState<string | null>(null);
+
+  const [sessionRole, setSessionRole] = useState("institution officer");
+  const [idleMinutes, setIdleMinutes] = useState("");
+  const [minutesIdle, setMinutesIdle] = useState("");
+  const [cookieSafe, setCookieSafe] = useState(false);
+  const [newDevice, setNewDevice] = useState(false);
+  const [deviceAlert, setDeviceAlert] = useState(false);
+  const [sessionResult, setSessionResult] = useState<string | null>(null);
+
+  const [secretName, setSecretName] = useState("");
+  const [secretStore, setSecretStore] = useState<string>(SECRET_STORES[0]);
+  const [secretKeptOut, setSecretKeptOut] = useState(false);
+  const [secretExposed, setSecretExposed] = useState(false);
+  const [secretNote, setSecretNote] = useState("");
+  const [secretResult, setSecretResult] = useState<string | null>(null);
+
+  const [backupHours, setBackupHours] = useState("");
+  const [restoreDays, setRestoreDays] = useState("");
+  const [backupComplete, setBackupComplete] = useState(false);
+  const [restorePassed, setRestorePassed] = useState(false);
+  const [backupResult, setBackupResult] = useState<string | null>(null);
+
+  const detailCls = "rounded-lg bg-[var(--surface-alt)] p-3";
+  const summaryCls = "cursor-pointer text-sm font-bold text-[var(--text)]";
+  const smallCls = "mt-1 text-sm leading-relaxed text-[var(--dim)]";
+  const checkCls = "flex items-start gap-2 text-sm font-semibold text-[var(--text)]";
+  const resultCls = "mt-3 rounded-lg bg-[var(--surface)] p-3 text-sm font-semibold text-[var(--text)]";
+
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Security assurance centre
+      </h2>
+      <p className={smallCls}>
+        Items 66 to 70. Every checker below runs on this device and connects
+        nothing. It writes no real audit record, locks no real account, sets
+        no cookie, holds no secret and takes no backup. Secret values are
+        never typed here, only secret names. Where the backend has no
+        endpoint yet, the card says so plainly. Numeric evidence fields
+        start blank. Blank, invalid, negative or non whole numbers are
+        unknown and refuse, never zero. Hardcoded values in a checker
+        are labelled simulated evidence and are not live records.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {SECURITY_ASSURANCE_ITEMS.map((i) => (
+          <div key={i.item} className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-bold text-[var(--text)]">
+              {i.item}. {i.title}
+            </p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text)]">{i.wiring}</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">{i.note}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-5 space-y-3">
+        <details className={detailCls}>
+          <summary className={summaryCls}>66. Audit hash chain checker</summary>
+          <p className={smallCls}>
+            Add made up actions to a chain on this device, verify it, then
+            tamper with one entry and verify again. The backend still must
+            write the real chain on the server for every view, change,
+            approval, export, print and delete.
+          </p>
+          <div className="mt-3 max-w-sm">
+            <FieldLabel htmlFor="sa-audit-action">Action on a made up case</FieldLabel>
+            <select id="sa-audit-action" className={inputCls} value={auditAction}
+              onChange={(e) => setAuditAction(e.target.value)}>
+              {AUDIT_ACTIONS.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <PrimaryButton
+              onClick={() => {
+                const next = nextAuditEntry(
+                  auditEntries,
+                  {
+                    actor_reference: "officer checked on this device",
+                    action: auditAction,
+                    case_reference: "made up case checked on this device",
+                    at: Date.now(),
+                  },
+                  Date.now(),
+                );
+                if (next.ok && next.entry) {
+                  const entries = [...auditEntries, next.entry];
+                  setAuditEntries(entries);
+                  setAuditResult(
+                    "Entry " + String(next.entry.sequence) + " chained. Head hash starts " +
+                    next.entry.entry_hash.slice(0, 12) + ". This chain lives on this device only.",
+                  );
+                } else {
+                  setAuditResult("Refused: " + next.problems.join(" "));
+                }
+              }}
+            >
+              Add entry to the chain
+            </PrimaryButton>
+            <GhostButton
+              onClick={() => {
+                const check = auditChainCheck(auditEntries, Date.now());
+                setAuditResult(
+                  check.ok
+                    ? "Chain verifies. " + String(check.checked) + " entries recomputed on this device, head hash starts " + check.headHash.slice(0, 12) + "."
+                    : "Chain broken: " + check.problems.join(" "),
+                );
+              }}
+            >
+              Verify the chain
+            </GhostButton>
+            <GhostButton
+              onClick={() => {
+                if (auditEntries.length === 0) {
+                  setAuditResult("Add an entry first, then tamper with it.");
+                  return;
+                }
+                const entries = auditEntries.map((e, i) =>
+                  i === auditEntries.length - 1
+                    ? { ...e, action: e.action === "view" ? "delete" : "view" }
+                    : e,
+                );
+                setAuditEntries(entries);
+                setAuditResult("Last entry changed after it was written. Press verify: the chain must now refuse.");
+              }}
+            >
+              Tamper with the last entry
+            </GhostButton>
+            <GhostButton
+              onClick={() => {
+                setAuditEntries([]);
+                setAuditResult("Checker chain cleared on this device. No real audit record was changed.");
+              }}
+            >
+              Clear checker chain
+            </GhostButton>
+          </div>
+          {auditResult ? <p role="status" className={resultCls}>{auditResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>67. Abuse defence checker</summary>
+          <p className={smallCls}>
+            Rate limits, bot defence, credential stuffing defence and a brief
+            lock after too many wrong tries. The citizen facing message never
+            reveals which signal fired. The backend still must enforce this
+            on every sign in and code request. Simulated setup evidence:
+            rate limit 20 a minute, code limit 5 an hour, bot and
+            credential stuffing defence on, lock after 5 for 15 minutes,
+            generic errors and a device checked alert owner.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sa-failed">Wrong tries on this account</FieldLabel>
+              <input id="sa-failed" type="number" min="0" step="1" inputMode="numeric" placeholder="Recorded number required" className={inputCls}
+                value={failedAttempts} onChange={(e) => setFailedAttempts(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-requests">Requests from this connection this minute</FieldLabel>
+              <input id="sa-requests" type="number" min="0" step="1" inputMode="numeric" placeholder="Recorded number required" className={inputCls}
+                value={requestsMinute} onChange={(e) => setRequestsMinute(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-bot">Bot signal</FieldLabel>
+              <select id="sa-bot" className={inputCls} value={botSignal}
+                onChange={(e) => setBotSignal(e.target.value)}>
+                <option value="none">None</option>
+                <option value="low">Low</option>
+                <option value="high">High</option>
+              </select>
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={stuffingSignal} onChange={(e) => setStuffingSignal(e.target.checked)} />
+              This looks like credential stuffing, many accounts tried from one place.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={recoveryRecorded} onChange={(e) => setRecoveryRecorded(e.target.checked)} />
+              Safe recovery is recorded, so a lock never shuts out the real owner.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const decision = abuseDefenceDecision(
+                  {
+                    failed_attempts: evidenceNumber(failedAttempts),
+                    requests_this_minute: evidenceNumber(requestsMinute),
+                    rate_limit_per_minute: 20,
+                    bot_signal: botSignal,
+                    credential_stuffing_signal: stuffingSignal,
+                    safe_recovery_recorded: recoveryRecorded,
+                  },
+                  Date.now(),
+                );
+                const setup = abuseDefenceReadiness({
+                  sign_in_rate_limit_per_minute: 20,
+                  code_rate_limit_per_hour: 5,
+                  bot_defence_on: true,
+                  credential_stuffing_defence_on: true,
+                  lock_after_failures: 5,
+                  lock_minutes: 15,
+                  safe_recovery_recorded: recoveryRecorded,
+                  generic_error_messages: true,
+                  alert_owner: "checked on this device",
+                });
+                setAbuseResult(
+                  "Decision: " + decision.state + ". " + decision.reason +
+                  " Citizen sees: " + decision.message +
+                  (setup.ready ? " Simulated setup evidence is complete on this device, not a live record." : " Setup still needed: " + setup.blockers.join(" ")),
+                );
+              }}
+            >
+              Check this sign in attempt
+            </PrimaryButton>
+          </div>
+          {abuseResult ? <p role="status" className={resultCls}>{abuseResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>68. Session security checker</summary>
+          <p className={smallCls}>
+            Secure cookies, a short idle timeout for officers and an alert on
+            a new device. Never type a session token here. The backend still
+            must set the cookie and end idle sessions. Simulated evidence:
+            no token in a web address or page storage, the longest session
+            limit for the account kind, a start one hour ago and a device
+            checked name.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sa-session-role">Account kind</FieldLabel>
+              <select id="sa-session-role" className={inputCls} value={sessionRole}
+                onChange={(e) => setSessionRole(e.target.value)}>
+                <option value="institution officer">Institution officer</option>
+                <option value="staff">PortaGov staff</option>
+                <option value="platform administrator">Platform administrator</option>
+                <option value="citizen">Citizen</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-idle-limit">Idle timeout in minutes</FieldLabel>
+              <input id="sa-idle-limit" type="number" min="1" step="1" inputMode="numeric" placeholder="Recorded number required" className={inputCls}
+                value={idleMinutes} onChange={(e) => setIdleMinutes(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-minutes-idle">Minutes since last activity</FieldLabel>
+              <input id="sa-minutes-idle" type="number" min="0" step="1" inputMode="numeric" placeholder="Recorded number required" className={inputCls}
+                value={minutesIdle} onChange={(e) => setMinutesIdle(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={cookieSafe} onChange={(e) => setCookieSafe(e.target.checked)} />
+              The cookie is secure, hidden from page scripts and refuses cross site sending.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={newDevice} onChange={(e) => setNewDevice(e.target.checked)} />
+              This is a new device for the account.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={deviceAlert} onChange={(e) => setDeviceAlert(e.target.checked)} />
+              The account owner was alerted about the new device.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const now = Date.now();
+                const check = sessionSecurityCheck(
+                  {
+                    role: sessionRole,
+                    cookie_http_only: cookieSafe,
+                    cookie_secure: cookieSafe,
+                    cookie_same_site: cookieSafe ? "strict" : "none",
+                    token_in_url: false,
+                    token_in_page_storage: false,
+                    idle_timeout_minutes: evidenceNumber(idleMinutes),
+                    absolute_timeout_hours: sessionRole === "citizen" ? 24 * 30 : 12,
+                    issued_at: now - 3600000,
+                    last_active_at: evidenceTimestamp(now, minutesIdle, 60000),
+                    device_known: !newDevice,
+                    new_device_alert_sent: deviceAlert,
+                    device_name: "checked on this device",
+                  },
+                  now,
+                );
+                setSessionResult(
+                  check.ok
+                    ? "Simulated session evidence passes on this device and the session is " + check.state + ". The backend still must set the real cookie and end idle sessions."
+                    : "Session " + check.state + ": " + check.problems.join(" "),
+                );
+              }}
+            >
+              Check this session
+            </PrimaryButton>
+          </div>
+          {sessionResult ? <p role="status" className={resultCls}>{sessionResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>69. Secrets discipline checker</summary>
+          <p className={smallCls}>
+            Name the secret, never type its value. No secret in code, chat,
+            Relay or logs, with rotation at least twice a year. The note is
+            scanned and only the kind of pattern is reported, never the value.
+            Simulated evidence: a device checked owner and access list, one
+            named service scope, last rotation 30 days ago and next rotation
+            due in 150 days.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sa-secret-name">Secret name, capital letters and underscores</FieldLabel>
+              <input id="sa-secret-name" className={inputCls} value={secretName}
+                onChange={(e) => setSecretName(e.target.value)} placeholder="SETTING_NAME" />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-secret-store">Stored in</FieldLabel>
+              <select id="sa-secret-store" className={inputCls} value={secretStore}
+                onChange={(e) => setSecretStore(e.target.value)}>
+                {SECRET_STORES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+                <option value="shared document">Shared document</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-secret-note">Rotation note, never the secret itself</FieldLabel>
+              <input id="sa-secret-note" className={inputCls} value={secretNote}
+                onChange={(e) => setSecretNote(e.target.value)} placeholder="Rotation recorded" />
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={secretKeptOut} onChange={(e) => setSecretKeptOut(e.target.checked)} />
+              Checked: this secret stays out of code, chat, Relay and logs.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={secretExposed} onChange={(e) => setSecretExposed(e.target.checked)} />
+              This secret was exposed somewhere.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const now = Date.now();
+                const check = secretsDisciplineCheck(
+                  {
+                    secret_name: secretName,
+                    stored_in: secretStore,
+                    in_code: !secretKeptOut,
+                    in_chat: !secretKeptOut,
+                    in_relay: !secretKeptOut,
+                    in_logs: !secretKeptOut,
+                    exposed: secretExposed,
+                    owner: "checked on this device",
+                    scope: "one named PortaGov service only",
+                    access_list: ["checked on this device"],
+                    last_rotated_at: now - 30 * 86400000,
+                    rotation_due_at: now + 150 * 86400000,
+                    note: secretNote,
+                  },
+                  now,
+                );
+                setSecretResult(
+                  check.ready
+                    ? "Simulated secrets discipline evidence is complete on this device. The value was never needed, typed or shown."
+                    : "Still needed: " + check.blockers.join(" "),
+                );
+              }}
+            >
+              Check secrets discipline
+            </PrimaryButton>
+          </div>
+          {secretResult ? <p role="status" className={resultCls}>{secretResult}</p> : null}
+        </details>
+
+        <details className={detailCls}>
+          <summary className={summaryCls}>70. Backup and restore proof checker</summary>
+          <p className={smallCls}>
+            Encrypted backup, a restore test into an isolated place and point
+            in time recovery. This checker takes no backup, restores nothing
+            and claims no current backup passes. Simulated evidence:
+            one restored record checked when that box is ticked, retention
+            30 days, a device checked owner and the next restore test due
+            in 80 days.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="sa-backup-hours">Hours since the last completed backup</FieldLabel>
+              <input id="sa-backup-hours" type="number" min="0" step="1" inputMode="numeric" placeholder="Recorded number required" className={inputCls}
+                value={backupHours} onChange={(e) => setBackupHours(e.target.value)} />
+            </div>
+            <div>
+              <FieldLabel htmlFor="sa-restore-days">Days since the last restore test</FieldLabel>
+              <input id="sa-restore-days" type="number" min="0" step="1" inputMode="numeric" placeholder="Recorded number required" className={inputCls}
+                value={restoreDays} onChange={(e) => setRestoreDays(e.target.value)} />
+            </div>
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className={checkCls}>
+              <input type="checkbox" checked={backupComplete} onChange={(e) => setBackupComplete(e.target.checked)} />
+              The backup includes the database and citizen uploads, is encrypted, checksum verified, stored away from the server with its key stored separately, and point in time recovery is recorded.
+            </label>
+            <label className={checkCls}>
+              <input type="checkbox" checked={restorePassed} onChange={(e) => setRestorePassed(e.target.checked)} />
+              The restore test passed into an isolated place and restored records were checked.
+            </label>
+          </div>
+          <div className="mt-3">
+            <PrimaryButton
+              onClick={() => {
+                const now = Date.now();
+                const proof = backupRestoreProof(
+                  {
+                    backup_completed_at: evidenceTimestamp(now, backupHours, 3600000),
+                    includes_database: backupComplete,
+                    includes_uploads: backupComplete,
+                    encrypted: backupComplete,
+                    encryption_key_stored_separately: backupComplete,
+                    stored_away_from_server: backupComplete,
+                    checksum_verified: backupComplete,
+                    restore_tested_at: evidenceTimestamp(now, restoreDays, 86400000),
+                    restore_result: restorePassed ? "passed" : "",
+                    restore_target_isolated: restorePassed,
+                    records_checked: restorePassed ? 1 : 0,
+                    point_in_time_recovery: backupComplete,
+                    retention_days: 30,
+                    owner: "checked on this device",
+                    next_restore_test_due_at: now + 80 * 86400000,
+                  },
+                  now,
+                );
+                setBackupResult(
+                  proof.ready
+                    ? "Simulated backup and restore evidence is complete on this device, backup age " + String(proof.backupAgeHours) + " hours. This still claims no current backup passes until real records are checked."
+                    : "Still needed: " + proof.blockers.join(" "),
+                );
+              }}
+            >
+              Check backup and restore proof
+            </PrimaryButton>
+          </div>
+          {backupResult ? <p role="status" className={resultCls}>{backupResult}</p> : null}
         </details>
       </div>
     </div>
