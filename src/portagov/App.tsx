@@ -47,6 +47,7 @@ import { TRACKING_STAGES, trackingStageIndex, needsCitizenAction, publicStatusMe
 import { logoMain, logoBadge, logoMark } from "./assets";
 import { CONSOLE_ITEMS, automationRuleProblems, bannerState, countyCareBoard, fraudReviewFlags, helpDeskQueue, institutionGoLiveReadiness, messageTemplateProblems, paymentReconciliation, publicReport, releaseReadiness, resolveFeatureSwitch, serviceLifecycleTransition, trainingGate } from "./consoleControl";
 import { AGENT_ITEMS, agentAuditSummary, agentReadiness, assistedSessionProblems, cashReconciliation, offlineQueueState } from "./agentCentre";
+import { APPROVED_INTERFACES, BUSINESS_ITEMS, bulkBatchPlan, complianceCalendar, financeExport, financePdf, organisationReadiness, serviceBusProblems } from "./businessCentre";
 import { LIBERIA_FLAG_VIDEO, LIBERIA_FLAG_POSTER, HERO_LOGO_VIDEO, HERO_LOGO_POSTER } from "./heroVideos";
 import {
   SafeAreaTopScrim,
@@ -8432,6 +8433,8 @@ function ConsoleControlCentrePanel({
         ))}
       </div>
 
+      <ServiceBusPanel />
+
       <div className="mt-5 space-y-3">
         <details className={detailCls}>
           <summary className={summaryCls}>33. Institution onboarding readiness</summary>
@@ -15762,26 +15765,31 @@ function BulkApplicationsPanel({
   const [results, setResults] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [bulkConsent, setBulkConsent] = useState(false);
   const service = serviceById(serviceId);
+  const parsedPeople = lines
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const [name, dob] = l.split(",").map((x) => x.trim());
+      return { name: name ?? "", dob: dob ?? "" };
+    });
+  const batchPlan = service
+    ? bulkBatchPlan(parsedPeople, serviceDetails(service.id).feeUsd, bulkConsent, Date.now())
+    : null;
   const run = async () => {
     setError("");
     setResults([]);
     if (!service) return;
-    const people = lines
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((l) => {
-        const [name, dob] = l.split(",").map((x) => x.trim());
-        return { name: name ?? "", dob: dob ?? "" };
-      })
-      .filter((p) => p.name.length >= 2);
-    if (people.length === 0) {
-      setError("Write at least one person, one per line: Full name, year-month-day of birth.");
-      return;
-    }
-    if (people.length > 30) {
-      setError("Thirty people at a time, please. Split bigger lists into groups of thirty.");
+    const people = parsedPeople;
+    if (!batchPlan || !batchPlan.ok) {
+      setBulkConsent(false);
+      setError(
+        batchPlan && batchPlan.problems.length > 0
+          ? batchPlan.problems.join(" ")
+          : "Write at least one person, one per line: Full name, year, month and day of birth.",
+      );
       return;
     }
     setBusy(true);
@@ -15823,6 +15831,8 @@ function BulkApplicationsPanel({
       }
       setResults([...out]);
     }
+    /* One consent tick files one batch only. */
+    setBulkConsent(false);
     setBusy(false);
   };
   return (
@@ -15842,7 +15852,7 @@ function BulkApplicationsPanel({
         <div>
           <FieldLabel htmlFor="bulk-service">Service</FieldLabel>
           <select id="bulk-service" className={inputCls} value={serviceId}
-            onChange={(e) => setServiceId(e.target.value)}>
+            onChange={(e) => { setServiceId(e.target.value); setBulkConsent(false); }}>
             {SERVICES.map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
@@ -15852,16 +15862,29 @@ function BulkApplicationsPanel({
       <div className="mt-3">
         <FieldLabel htmlFor="bulk-lines">People, one per line</FieldLabel>
         <textarea id="bulk-lines" className={inputCls} rows={6} value={lines}
-          onChange={(e) => setLines(e.target.value)}
+          onChange={(e) => { setLines(e.target.value); setBulkConsent(false); }}
           placeholder={"Musu Kamara, 2015-04-02\nJames Kollie, 2014-09-18"} />
       </div>
+      {parsedPeople.length > 0 && batchPlan ? (
+        <p className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {batchPlan.count} {batchPlan.count === 1 ? "person" : "people"} at $
+          {batchPlan.feeEach} each. One payment total: ${batchPlan.onePaymentTotal}.
+          Every person keeps their own tracking number, and the company wallet
+          can pay each billing from that one balance. One grouped billing
+          number still needs a backend endpoint, so nothing here claims it yet.
+        </p>
+      ) : null}
+      <label className="mt-3 flex items-start gap-2 text-sm font-semibold text-[var(--text)]">
+        <input type="checkbox" checked={bulkConsent} onChange={(e) => setBulkConsent(e.target.checked)} />
+        Each person, or their parent or guardian, agreed to this application.
+      </label>
       {error ? (
         <p role="alert" className="mt-2 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
           {error}
         </p>
       ) : null}
       <div className="mt-3">
-        <PrimaryButton onClick={() => void run()} disabled={busy}>
+        <PrimaryButton onClick={() => void run()} disabled={busy || !batchPlan?.ok}>
           {busy ? "Filing..." : "File all applications"}
         </PrimaryButton>
       </div>
@@ -19009,6 +19032,305 @@ function CompanyWalletPanel({
   );
 }
 
+/* ---------- business, NGO and developer items 51 to 55 ---------- */
+
+function BusinessCentrePanel({
+  biz,
+  team,
+}: {
+  biz: BizT;
+  team: { name: string; role: string; phone: string }[];
+}) {
+  const readiness = organisationReadiness(biz, team, [], [], Date.now());
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Organisation profile readiness
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Registration documents, authorised officers and branches, with honest
+        wiring. A device draft stays on this device. Backend still needed
+        where a card says so, and nothing is shown as verified without proof.
+      </p>
+      <p className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+        {readiness.ready
+          ? "Organisation profile evidence is complete."
+          : "Still needed: " + readiness.blockers.join(" ")}
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {BUSINESS_ITEMS.map((i) => (
+          <div key={i.item} className="rounded-lg bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-bold text-[var(--text)]">{i.title}</p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text)]">{i.wiring}</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">{i.note}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+type ComplianceEntry = { title: string; renews_on: string; responsible_officer: string };
+
+function CompliancePanel({
+  biz,
+  team,
+}: {
+  biz: BizT;
+  team: { name: string; role: string; phone: string }[];
+}) {
+  const storageKey = "portagov-compliance-" + String(biz.id);
+  const [entries, setEntries] = useState<ComplianceEntry[]>(() => {
+    try {
+      const raw = storage.get(storageKey);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? (parsed as ComplianceEntry[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [title, setTitle] = useState("");
+  const [renewsOn, setRenewsOn] = useState("");
+  const [officer, setOfficer] = useState("");
+  const [error, setError] = useState("");
+  const calendar = complianceCalendar(entries, Date.now());
+  const save = (next: ComplianceEntry[]) => {
+    setEntries(next);
+    storage.set(storageKey, JSON.stringify(next));
+  };
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">Compliance calendar</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Renewal dates with a responsible officer for each one. This is a device
+        draft: entries stay on this device, overdue and due soon show here, and
+        message alerts still need a backend endpoint.
+      </p>
+      <p className="mt-3 text-sm font-semibold text-[var(--text)]">
+        {calendar.overdue} overdue, {calendar.dueSoon} due within 30 days.
+      </p>
+      {calendar.rows.length > 0 ? (
+        <ul className="mt-3 space-y-2">
+          {calendar.rows.map((r) => (
+            <li key={r.title + r.renewsOn} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-alt)] p-3 text-sm text-[var(--text)]">
+              <span>
+                <strong>{r.title}</strong>, renews {r.renewsOn}, {r.state}
+                {r.state === "overdue"
+                  ? " by " + String(Math.abs(r.daysLeft)) + " days"
+                  : ", " + String(r.daysLeft) + " days left"}
+                . Responsible officer: {r.officer}.
+              </span>
+              <button type="button" className="font-bold underline"
+                onClick={() => save(entries.filter((e) => !(e.title === r.title && e.renews_on === r.renewsOn)))}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-3 text-sm text-[var(--dim)]">No renewal dates yet. Add the first one below.</p>
+      )}
+      {calendar.problems.length > 0 ? (
+        <p role="alert" className="mt-3 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {calendar.problems.join(" ")}
+        </p>
+      ) : null}
+      <form
+        className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto_1fr_auto] sm:items-end"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          const candidate = { title: title.trim(), renews_on: renewsOn, responsible_officer: officer.trim() };
+          const check = complianceCalendar([...entries, candidate], Date.now());
+          if (!check.ok) {
+            setError(check.problems.join(" "));
+            return;
+          }
+          setError("");
+          save([...entries, candidate]);
+          setTitle("");
+          setRenewsOn("");
+          setOfficer("");
+        }}
+      >
+        <div>
+          <FieldLabel htmlFor="comp-title">What must be renewed</FieldLabel>
+          <input id="comp-title" className={inputCls} value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Business registration, work permits, tax clearance" />
+        </div>
+        <div>
+          <FieldLabel htmlFor="comp-date">Renewal date</FieldLabel>
+          <input id="comp-date" type="date" className={inputCls} value={renewsOn}
+            onChange={(e) => setRenewsOn(e.target.value)} />
+        </div>
+        <div>
+          <FieldLabel htmlFor="comp-officer">Responsible officer</FieldLabel>
+          <input id="comp-officer" className={inputCls} value={officer}
+            onChange={(e) => setOfficer(e.target.value)}
+            placeholder={team[0] ? team[0].name : "Full name of the person responsible"} />
+        </div>
+        <PrimaryButton type="submit">Add renewal</PrimaryButton>
+      </form>
+      {error ? (
+        <p role="alert" className="mt-2 text-sm font-semibold text-[var(--warn)]">{error}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function FinanceExportPanel({
+  biz,
+  payments,
+  applications,
+  loadState,
+}: {
+  biz: BizT;
+  payments: PaymentT[];
+  applications: ApplicationT[];
+  loadState: "loading" | "error" | "ready";
+}) {
+  const exported = financeExport(payments, applications.map((a) => a.id), biz.business_name);
+  const canDownload = loadState === "ready" && exported.ok;
+  const download = (name: string, body: string, type: string) => {
+    if (!canDownload) return;
+    const blob = new Blob([body], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">Finance export</h2>
+      {loadState === "loading" ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Applications and payments are still loading, so no finance export or total is claimed yet. Downloads stay closed until loading finishes.
+        </p>
+      ) : loadState === "error" ? (
+        <p role="alert" className="mt-1 text-sm font-semibold text-[var(--warn)]">
+          Applications or payments could not be loaded, so no finance export or total is claimed. Downloads stay closed.
+        </p>
+      ) : exported.ok ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Only payments under {biz.business_name} are included. Confirmed total $
+          {exported.totals.confirmed}, refunded total ${exported.totals.refunded},
+          net total ${exported.totals.net}, across {exported.totals.count}{" "}
+          {exported.totals.count === 1 ? "payment" : "payments"}.
+        </p>
+      ) : (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          No finance export is claimed for {biz.business_name} yet, and no zero total is shown. Downloads stay closed until payments under this organisation are loaded.
+        </p>
+      )}
+      {loadState === "ready" && exported.problems.length > 0 ? (
+        <p role="alert" className="mt-2 rounded-lg bg-[var(--gold-soft)] p-3 text-sm font-semibold text-[var(--warn)]">
+          {exported.problems.join(" ")}
+        </p>
+      ) : null}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <GhostButton disabled={!canDownload} onClick={() => download("portagov-finance.csv", exported.csv, "text/csv")}>
+          Download CSV
+        </GhostButton>
+        <GhostButton disabled={!canDownload} onClick={() => download("portagov-finance.xls", exported.html, "application/vnd.ms-excel")}>
+          Download Excel
+        </GhostButton>
+        <GhostButton disabled={!canDownload} onClick={() => download("portagov-finance.doc", exported.html, "application/msword")}>
+          Download Word
+        </GhostButton>
+        <GhostButton disabled={!canDownload} onClick={() => download("portagov-finance.pdf", financePdf(exported, biz.business_name), "application/pdf")}>
+          Download PDF
+        </GhostButton>
+      </div>
+    </div>
+  );
+}
+
+function ServiceBusPanel() {
+  const [ministry, setMinistry] = useState("");
+  const [iface, setIface] = useState<string>(APPROVED_INTERFACES[0]);
+  const [signed, setSigned] = useState(false);
+  const [approved, setApproved] = useState(false);
+  const [directDb, setDirectDb] = useState(false);
+  const [result, setResult] = useState<string[] | null>(null);
+  return (
+    <div className="mt-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-lg font-bold text-[var(--text)]">
+        Government service bus
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Ministries connect through approved interfaces only, never direct
+        database access, and only the least citizen data for the purpose.
+        This checker runs on this device and connects nothing. The live bus
+        endpoint, keys and signed webhooks still need backend work.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <FieldLabel htmlFor="bus-ministry">Ministry</FieldLabel>
+          <input id="bus-ministry" className={inputCls} value={ministry}
+            onChange={(e) => setMinistry(e.target.value)}
+            placeholder="Ministry name" />
+        </div>
+        <div>
+          <FieldLabel htmlFor="bus-interface">Approved interface</FieldLabel>
+          <select id="bus-interface" className={inputCls} value={iface}
+            onChange={(e) => setIface(e.target.value)}>
+            {APPROVED_INTERFACES.map((i) => (
+              <option key={i} value={i}>{i}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div className="mt-3 space-y-2 text-sm font-semibold text-[var(--text)]">
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={signed} onChange={(e) => setSigned(e.target.checked)} />
+          The ministry request is signed, with an idempotency key so a retry cannot act twice.
+        </label>
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />
+          PortaGov approval is recorded for one year at most.
+        </label>
+        <label className="flex items-start gap-2">
+          <input type="checkbox" checked={directDb} onChange={(e) => setDirectDb(e.target.checked)} />
+          The ministry is asking for direct database access.
+        </label>
+      </div>
+      <div className="mt-3">
+        <PrimaryButton
+          onClick={() =>
+            setResult(
+              serviceBusProblems(
+                {
+                  ministry,
+                  interface_id: iface,
+                  purpose: "Ministry service connection through PortaGov",
+                  citizen_record_scope: "least data",
+                  signed,
+                  idempotency_key: signed ? "checked on this device" : "",
+                  approved_by: approved ? "PortaGov approval recorded" : "",
+                  direct_database_access: directDb,
+                  expires_at: Date.now() + 180 * 86400000,
+                },
+                Date.now(),
+              ),
+            )
+          }
+        >
+          Check this connection request
+        </PrimaryButton>
+      </div>
+      {result ? (
+        <p role="status" className="mt-3 rounded-lg bg-[var(--surface-alt)] p-3 text-sm font-semibold text-[var(--text)]">
+          {result.length === 0
+            ? "This request passes the checker. It is still not connected: the live service bus endpoint needs backend work and a PortaGov approval record."
+            : "Refused: " + result.join(" ")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function BizPortalPage({
   profile,
   goApply,
@@ -19022,7 +19344,7 @@ function BizPortalPage({
     queryFn: () => api.listBusinesses({ profileId: profile.id }),
   });
   const [bizId, setBizId] = useState(0);
-  const [tab, setTab] = useState<"dashboard" | "services" | "team" | "wallet" | "payments" | "bulk">("dashboard");
+  const [tab, setTab] = useState<"dashboard" | "services" | "team" | "wallet" | "payments" | "bulk" | "compliance">("dashboard");
   const list = businesses.data?.businesses ?? [];
   const biz = list.find((b) => b.id === bizId) ?? list[0];
   const bizApps = useQuery({
@@ -19089,6 +19411,7 @@ function BizPortalPage({
     ["wallet", "Company wallet"],
     ["payments", "Payment history"],
     ["bulk", "Bulk applications"],
+    ["compliance", "Compliance calendar"],
   ] as const;
   const bizServices = SERVICES.filter((s) =>
     ["business-registration", "business-renewal", "tax-clearance", "tin-registration"].includes(s.id),
@@ -19203,6 +19526,7 @@ function BizPortalPage({
             </nav>
             {tab === "dashboard" ? (
               <div className="mt-4 space-y-4">
+                <BusinessCentrePanel biz={biz} team={team.data?.members ?? []} />
                 <div className="grid gap-3 sm:grid-cols-3">
                   {[
                     ["Applications under this business", bizApps.data?.applications.length ?? 0],
@@ -19321,6 +19645,23 @@ function BizPortalPage({
                   </p>
                 )}
                 <ReceiptDownloads payments={bizPayments} />
+                <FinanceExportPanel
+                  biz={biz}
+                  payments={bizPayments}
+                  applications={bizApps.data?.applications ?? []}
+                  loadState={
+                    bizApps.isPending || payments.isPending
+                      ? "loading"
+                      : bizApps.isError || payments.isError
+                        ? "error"
+                        : "ready"
+                  }
+                />
+              </div>
+            ) : null}
+            {tab === "compliance" ? (
+              <div className="mt-4">
+                <CompliancePanel biz={biz} team={team.data?.members ?? []} />
               </div>
             ) : null}
             {tab === "bulk" ? (
